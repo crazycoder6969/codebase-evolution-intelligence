@@ -1,6 +1,15 @@
-"""Embedding: turn chunks.jsonl records into vectors.  [planned]
+"""Embedding: turn chunks.jsonl records into vectors.
 
-Intended shape: a small Embedder interface (embed_documents / embed_query)
-with one implementation per provider (e.g. Voyage, a local open-weight
-model), chosen by config, so models can be compared and swapped.
+    base.py     Embedder, the common interface every model implements
+    models.py   local free models (gte-modernbert, bge-m3, qwen3-0.6b) + registry
+    storage.py  save/load vectors as files next to the chunks
+    run.py      the cei-embed command
+
+Room to grow: hosted models (e.g. Voyage) as another Embedder subclass,
+more local models as extra ModelSpec entries.
 """
+
+from cei.embed.base import Embedder
+from cei.embed.models import DEFAULT_MODEL, MODELS, get_embedder
+
+__all__ = ["Embedder", "get_embedder", "MODELS", "DEFAULT_MODEL"]

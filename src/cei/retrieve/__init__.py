@@ -1,5 +1,8 @@
-"""Retrieval: find the chunks relevant to a question.  [planned]
+"""Retrieval: find the chunks relevant to a question.
 
-Start with vector search; then add keyword search (BM25) for exact names,
-metadata filters (repo, path, language, commit) and optional reranking.
+Current: simple.py, brute-force semantic search over the stored vectors
+(the cei-search command).
+
+Room to grow: a vector store for large corpora, keyword search (BM25) for
+exact names, metadata filters (repo, path, language, commit) and reranking.
 """

@@ -13,15 +13,20 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "numpy>=1.24"]
+# Local embedding models. Tip: on a machine without an NVIDIA GPU, first run
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+# to get the much smaller CPU-only PyTorch.
+embed = ["sentence-transformers>=3.0", "numpy>=1.24"]
 # Add one group per stage as it is built, so installs stay small, e.g.:
-# embed = ["voyageai"]            or a local model: ["sentence-transformers"]
 # store = ["chromadb"]
 # graph = ["networkx"]
 # history = ["pydriller"]
 
 [project.scripts]
 cei-ingest = "cei.ingest.github_to_rag:main"
+cei-embed = "cei.embed.run:main"
+cei-search = "cei.retrieve.simple:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
