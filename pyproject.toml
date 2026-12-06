@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codebase-evolution-intelligence"
+version = "0.1.0"
+description = "Temporal code intelligence: analyse Python repos, Git history, dependencies and software evolution with GraphRAG and AI agents."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+# Ingestion uses only the standard library (plus the `git` command).
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+# Add one group per stage as it is built, so installs stay small, e.g.:
+# embed = ["voyageai"]            or a local model: ["sentence-transformers"]
+# store = ["chromadb"]
+# graph = ["networkx"]
+# history = ["pydriller"]
+
+[project.scripts]
+cei-ingest = "cei.ingest.github_to_rag:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
