@@ -18,6 +18,8 @@ dev = ["pytest>=8", "numpy>=1.24"]
 #   pip install torch --index-url https://download.pytorch.org/whl/cpu
 # to get the much smaller CPU-only PyTorch.
 embed = ["sentence-transformers>=3.0", "numpy>=1.24"]
+# Local dashboard (cei-web). Use together with "embed".
+web = ["fastapi>=0.110", "uvicorn>=0.27"]
 # Add one group per stage as it is built, so installs stay small, e.g.:
 # store = ["chromadb"]
 # graph = ["networkx"]
@@ -28,9 +30,13 @@ cei-ingest = "cei.ingest.github_to_rag:main"
 cei-embed = "cei.embed.run:main"
 cei-search = "cei.retrieve.simple:main"
 cei-ask = "cei.generate.ask:main"
+cei-web = "cei.web.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"cei.web" = ["static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

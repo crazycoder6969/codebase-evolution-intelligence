@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Codebase Evolution Intelligence</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">◆</span>
+      <h1>Codebase Evolution Intelligence</h1>
+    </div>
+    <div class="status" id="status">
+      <span class="dot" id="status-dot"></span>
+      <span id="status-text">Checking Ollama…</span>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <section class="card">
+        <h2>Add a repository</h2>
+        <form id="ingest-form" autocomplete="off">
+          <input id="repo-url" type="url" required
+                 placeholder="https://github.com/owner/repo" aria-label="GitHub repository URL">
+          <button type="submit" id="ingest-btn">Add</button>
+        </form>
+        <p class="hint">Clones the repo, splits it into chunks and embeds them with the
+          selected embedding model. On a CPU this takes a few minutes.</p>
+        <p class="form-error" id="ingest-error" hidden></p>
+        <ul class="jobs" id="jobs"></ul>
+      </section>
+
+      <section class="card">
+        <h2>Repositories</h2>
+        <ul class="repos" id="repos">
+          <li class="empty">No repositories yet. Add one above.</li>
+        </ul>
+      </section>
+
+      <section class="card">
+        <h2>Settings</h2>
+        <label class="field">
+          <span>Embedding model</span>
+          <select id="embed-model"></select>
+        </label>
+        <label class="field">
+          <span>Answer model (Ollama)</span>
+          <select id="llm-model"></select>
+        </label>
+        <label class="field">
+          <span>Chunks to retrieve</span>
+          <input id="top-k" type="number" min="1" max="20" value="6">
+        </label>
+      </section>
+    </aside>
+
+    <main class="chat">
+      <div class="messages" id="messages">
+        <div class="welcome" id="welcome">
+          <h2>Ask about your code</h2>
+          <p>Add a GitHub repository on the left, wait until it shows <strong>Ready</strong>,
+            then ask a question. Answers come from a local model and list the files they used.</p>
+          <div class="examples">
+            <button class="example">What does this repository do?</button>
+            <button class="example">Where is the main entry point?</button>
+            <button class="example">How are errors handled?</button>
+          </div>
+        </div>
+      </div>
+
+      <form class="composer" id="ask-form">
+        <div class="scope" id="scope">Searching: all repositories</div>
+        <div class="composer-row">
+          <textarea id="question" rows="2" placeholder="Ask a question about the code…  (Enter to send, Shift+Enter for a new line)"
+                    aria-label="Question"></textarea>
+          <button type="submit" id="ask-btn">Send</button>
+        </div>
+      </form>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

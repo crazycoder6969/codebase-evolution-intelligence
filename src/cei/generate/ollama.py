@@ -32,6 +32,17 @@ def resolve_host(host: str | None = None) -> str:
     return host.rstrip("/").replace("://0.0.0.0", "://localhost")
 
 
+def list_models(host: str | None = None, timeout: float = 5) -> list[str]:
+    """Names of the models already downloaded in Ollama (`ollama list`)."""
+    url = f"{resolve_host(host)}/api/tags"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as response:
+            data = json.load(response)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise OllamaError(f"Could not reach Ollama at {resolve_host(host)}: {e}") from None
+    return sorted(m["name"] for m in data.get("models", []))
+
+
 class OllamaLLM(LLM):
     def __init__(self, model: str = DEFAULT_MODEL, host: str | None = None,
                  num_ctx: int = 8192, temperature: float = 0.1, timeout: float = 600):

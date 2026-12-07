@@ -12,6 +12,7 @@ src/cei/
 ├── store/      vector index, later the code graph        planned
 ├── retrieve/   question -> relevant chunks               basic (brute-force search)
 ├── generate/   question + chunks -> answer (local LLM)   implemented
+├── web/        local dashboard: add repos + chat         implemented
 └── agents/     LLM agents using the stages above         planned
 tests/          offline tests (no network needed)
 ```
@@ -28,6 +29,38 @@ pip install -e ".[dev]"
 ```
 
 Requires Python 3.10+ and `git` on your PATH.
+
+## Quick start: the dashboard
+
+The easiest way to try everything is the local web dashboard: paste a
+GitHub link, wait for it to be processed, then chat with it.
+
+1. Install [Ollama](https://ollama.com) and download an answer model once:
+   ```bash
+   ollama pull qwen2.5-coder:7b
+   ```
+2. Install the project with the embedding and web extras:
+   ```bash
+   pip install -e ".[embed,web]"
+   ```
+3. Start the dashboard and open http://localhost:8000
+   ```bash
+   cei-web
+   ```
+
+In the dashboard:
+- **Add a repository:** paste a GitHub URL and click Add. A progress bar shows
+  cloning, chunking and embedding (a few minutes on a CPU).
+- **Repositories:** pick one repo to chat with, or all of them. Badges show
+  which embedding models each repo has been embedded with.
+- **Settings:** embedding model, answer model (any model you have pulled in
+  Ollama) and how many chunks to retrieve.
+- **Chat:** answers stream in; click a source under the answer to see the
+  exact code it came from.
+
+The server only listens on your own computer (`127.0.0.1`). Data goes in
+`rag_data/` (change with `--data`). The command-line tools below do the same
+steps without the dashboard.
 
 ## Ingest repositories
 

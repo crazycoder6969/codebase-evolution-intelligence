@@ -21,6 +21,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 
@@ -45,8 +46,14 @@ def find_repo_dirs(target: Path) -> list[Path]:
     return sorted(p.parent for p in target.glob("*/chunks.jsonl"))
 
 
-def embed_repo(repo_dir: Path, embedder: Embedder, force: bool = False) -> dict:
-    """Embed one repo's chunks, reusing stored vectors where the text is unchanged."""
+def embed_repo(repo_dir: Path, embedder: Embedder, force: bool = False,
+               progress: Callable[[int, int], None] | None = None,
+               progress_every: int = 32) -> dict:
+    """Embed one repo's chunks, reusing stored vectors where the text is unchanged.
+
+    If `progress` is given it is called as progress(done, total) while
+    embedding, after every `progress_every` chunks.
+    """
     chunks = read_chunks(repo_dir / "chunks.jsonl")
     out_dir = embeddings_dir(repo_dir, embedder.key)
 
@@ -62,10 +69,16 @@ def embed_repo(repo_dir: Path, embedder: Embedder, force: bool = False) -> dict:
     todo = [i for i, h in enumerate(hashes) if h not in cache]
 
     start = time.time()
-    if todo:
-        new_vectors = embedder.embed_documents([chunks[i]["text"] for i in todo])
-        for i, v in zip(todo, new_vectors):
+    # Embedded in slices only so progress can be reported; the model still
+    # batches inside each slice.
+    step = len(todo) if progress is None else max(1, progress_every)
+    for s in range(0, len(todo), max(1, step)):
+        part = todo[s:s + step]
+        new_vectors = embedder.embed_documents([chunks[i]["text"] for i in part])
+        for i, v in zip(part, new_vectors):
             cache[hashes[i]] = v
+        if progress:
+            progress(s + len(part), len(todo))
 
     vectors = (np.stack([cache[h] for h in hashes]) if hashes
                else np.zeros((0, embedder.dimensions), dtype=np.float32))
