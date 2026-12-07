@@ -27,6 +27,7 @@ embed = ["sentence-transformers>=3.0", "numpy>=1.24"]
 cei-ingest = "cei.ingest.github_to_rag:main"
 cei-embed = "cei.embed.run:main"
 cei-search = "cei.retrieve.simple:main"
+cei-ask = "cei.generate.ask:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -93,6 +93,13 @@ class SentenceTransformerEmbedder(Embedder):
         # keeping memory use reasonable.
         self.max_tokens = min(max_tokens, spec.max_tokens)
 
+        # Hide the per-load "Loading weights" progress bar and info logs.
+        # (A notice that float16 may be slow on CPU can still appear; on a
+        # 4-core CPU float16 measured ~2x faster than float32, so it is left.)
+        from transformers.utils import logging as hf_logging
+        hf_logging.set_verbosity_error()
+        hf_logging.disable_progress_bar()
+
         # device=None lets sentence-transformers pick CUDA / Apple MPS / CPU.
         self._model = SentenceTransformer(spec.model_id, device=device)
         self._model.max_seq_length = self.max_tokens

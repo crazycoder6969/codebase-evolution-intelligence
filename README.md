@@ -1,7 +1,7 @@
 # codebase-evolution-intelligence
 A temporal code intelligence system that analyses Python repositories, Git history, code dependencies and software evolution using GraphRAG and AI agents.
 
-> **Status:** early. Ingestion, embedding and a simple search work; the other stages are planned (see the roadmap).
+> **Status:** early. A basic RAG works end to end: ingest, embed, search, and answer with a local LLM. The other stages are planned (see the roadmap).
 
 ## Layout
 
@@ -11,6 +11,7 @@ src/cei/
 ├── embed/      chunks -> vectors (local models)          implemented
 ├── store/      vector index, later the code graph        planned
 ├── retrieve/   question -> relevant chunks               basic (brute-force search)
+├── generate/   question + chunks -> answer (local LLM)   implemented
 └── agents/     LLM agents using the stages above         planned
 tests/          offline tests (no network needed)
 ```
@@ -85,6 +86,41 @@ cei-search "how are markdown files split?" --model qwen3-0.6b -k 3 --repo psf/re
 
 Use the same `--model` the chunks were embedded with.
 
+## Ask questions (local LLM with Ollama)
+
+Answers come from a free local model run by [Ollama](https://ollama.com),
+so your code never leaves your machine. Install Ollama, then download a model once:
+
+```bash
+ollama pull qwen2.5-coder:7b
+```
+
+```bash
+cei-ask "how do I set an expiry time on a signed token?"
+cei-ask "where is the url parsed?" --llm qwen2.5-coder:3b -k 4 --repo psf/requests
+cei-ask "..." --show-prompt     # see exactly what is sent to the model
+```
+
+`cei-ask` retrieves the top chunks, sends them to the model as numbered
+sources with instructions to answer only from them, streams the answer, and
+lists the sources (file and lines) at the end.
+
+| `--llm` | Download | Notes |
+|---|---|---|
+| `qwen2.5-coder:7b` (default) | 4.7 GB | good balance; needs ~8 GB RAM |
+| `qwen2.5-coder:3b` | 1.9 GB | faster, weaker |
+| `qwen2.5-coder:1.5b` | 1.0 GB | fastest; fine for quick tests |
+| `qwen2.5-coder:14b` | 9 GB | better answers if you have 16 GB+ RAM or a GPU |
+
+Any other Ollama model name works too. On a CPU, an answer takes about
+1-2 minutes; with a GPU or Apple Silicon, a few seconds. `--num-ctx` sets the
+model's context window (default 8192 tokens); the amount of retrieved code
+sent is sized to fit it. Small models sometimes skip the inline `[1]`
+citations, so check the **Sources** list printed after each answer.
+
+To use a different kind of LLM (e.g. a hosted API), subclass `LLM` in
+`src/cei/generate/base.py`.
+
 ## Tests
 
 ```bash
@@ -93,7 +129,7 @@ pytest
 
 ## Roadmap
 
-1. **Basic RAG:** ~~embed chunks~~ (done), store them in a vector database, better retrieval (keyword search, reranking), and answer with an LLM.
+1. **Basic RAG:** ~~embed chunks~~, ~~answer with a local LLM~~ (done); next: better retrieval (keyword search, reranking), an evaluation set, a vector database.
 2. **Git history:** commits, diffs, authors and dates per file and function (the temporal part).
 3. **Code graph:** imports, calls and inheritance in a graph store (the GraphRAG part).
 4. **Agents:** an LLM that picks between vector search, graph queries and history lookups.
