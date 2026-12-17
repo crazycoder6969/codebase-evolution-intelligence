@@ -9,6 +9,9 @@ For each repo URL it:
        - Python  -> by top-level functions/classes (via ast), falls back to lines
        - Markdown -> by headings
        - Others  -> line windows with overlap
+       With --chunker omnichunk (the default) the omnichunk library does the
+       splitting; --chunker builtin uses the splitters above. Files omnichunk
+       can't handle fall back to the built-in splitter.
   4. Writes:
        output/<owner>__<repo>/documents.jsonl  one record per file (full text)
        output/<owner>__<repo>/chunks.jsonl     one record per chunk (embed these)
@@ -108,6 +111,7 @@ class Settings:
     max_chunk_chars: int = 6000       # hard cap per chunk (keeps embeddings happy)
     branch: str | None = None
     keep_clone: bool = False
+    chunker: str = "omnichunk"        # "omnichunk" or "builtin"; switch back with --chunker builtin
 
 
 # ----------------------------------------------------------------------------
@@ -209,12 +213,16 @@ def sha256(text: str) -> str:
 # Chunking
 # ----------------------------------------------------------------------------
 
+CHUNKERS = ("omnichunk", "builtin")
+
+
 @dataclass
 class Chunk:
     text: str
     start_line: int
     end_line: int
     symbol: str | None = None
+    engine: str = "builtin"   # which splitter produced this chunk
 
 
 def chunk_by_lines(lines: list[str], s: Settings, offset: int = 0) -> list[Chunk]:
@@ -301,13 +309,39 @@ def chunk_markdown(text: str, s: Settings) -> list[Chunk]:
     return chunks
 
 
-def chunk_file(text: str, language: str, s: Settings) -> list[Chunk]:
-    if language == "python":
-        chunks = chunk_python(text, s)
-    elif language in ("markdown", "jupyter", "rst"):
-        chunks = chunk_markdown(text, s)
-    else:
-        chunks = chunk_by_lines(text.splitlines(), s)
+def chunk_with_omnichunk(text: str, path: str) -> list[Chunk]:
+    """Split with the omnichunk library. Raises if omnichunk can't handle the file."""
+    import omnichunk  # optional dependency: pip install "omnichunk>=2.3"
+
+    out = []
+    for c in omnichunk.chunk(path, text):
+        symbol = None
+        scope = getattr(c.context, "scope", None) or []
+        if scope:  # innermost enclosing class/function, e.g. "class SigningAlgorithm"
+            inner = scope[-1]
+            kind = getattr(inner.type, "value", "")
+            symbol = f"{kind} {inner.name}".strip()
+        # omnichunk line numbers are 0-based and inclusive; ours are 1-based and inclusive.
+        lines = c.line_range
+        start, end = (lines.start + 1, lines.end + 1) if lines else (1, 1)
+        out.append(Chunk(c.text, start, end, symbol, engine="omnichunk"))
+    return out
+
+
+def chunk_file(text: str, language: str, s: Settings, path: str | None = None) -> list[Chunk]:
+    chunks = None
+    if s.chunker == "omnichunk" and path:
+        try:
+            chunks = chunk_with_omnichunk(text, path)
+        except Exception:  # language or file omnichunk can't handle: use the built-in splitter
+            chunks = None
+    if chunks is None:
+        if language == "python":
+            chunks = chunk_python(text, s)
+        elif language in ("markdown", "jupyter", "rst"):
+            chunks = chunk_markdown(text, s)
+        else:
+            chunks = chunk_by_lines(text.splitlines(), s)
     # Hard character cap as a last safety net
     out = []
     for c in chunks:
@@ -315,7 +349,8 @@ def chunk_file(text: str, language: str, s: Settings) -> list[Chunk]:
             out.append(c)
         else:
             for k in range(0, len(c.text), s.max_chunk_chars):
-                out.append(Chunk(c.text[k:k + s.max_chunk_chars], c.start_line, c.end_line, c.symbol))
+                out.append(Chunk(c.text[k:k + s.max_chunk_chars], c.start_line, c.end_line,
+                                 c.symbol, c.engine))
     return out
 
 
@@ -395,7 +430,7 @@ def process_repo(url: str, out_root: Path, s: Settings) -> dict:
                                  "lines": text.count("\n") + 1, "sha256": file_hash},
                 }, ensure_ascii=False) + "\n")
 
-                for idx, c in enumerate(chunk_file(text, language, s)):
+                for idx, c in enumerate(chunk_file(text, language, s, rel)):
                     # A short header gives the embedding model context about where the chunk lives
                     header = f"Repository: {full_name}\nFile: {rel}\n"
                     if c.symbol:
@@ -406,7 +441,7 @@ def process_repo(url: str, out_root: Path, s: Settings) -> dict:
                         "metadata": {**base_meta, "path": rel, "language": language,
                                      "start_line": c.start_line, "end_line": c.end_line,
                                      "chunk_index": idx, "symbol": c.symbol,
-                                     "sha256": sha256(c.text)},
+                                     "chunker": c.engine, "sha256": sha256(c.text)},
                     }, ensure_ascii=False) + "\n")
                     n_chunks += 1
 
@@ -425,7 +460,8 @@ def process_repo(url: str, out_root: Path, s: Settings) -> dict:
                 "text": overview[:s.max_chunk_chars],
                 "metadata": {**base_meta, "path": "__overview__", "language": "markdown",
                              "start_line": None, "end_line": None, "chunk_index": 0,
-                             "symbol": "repo overview", "sha256": sha256(overview)},
+                             "symbol": "repo overview", "chunker": "overview",
+                             "sha256": sha256(overview)},
             }, ensure_ascii=False) + "\n")
             n_chunks += 1
 
@@ -455,6 +491,8 @@ def main() -> None:
     ap.add_argument("--overlap-lines", type=int, default=10)
     ap.add_argument("--max-chunk-chars", type=int, default=6000)
     ap.add_argument("--keep-clone", action="store_true", help="Don't delete the cloned repos")
+    ap.add_argument("--chunker", choices=CHUNKERS, default="omnichunk",
+                    help="omnichunk (default) or builtin. Re-run cei-ingest to switch a repo.")
     args = ap.parse_args()
 
     urls = list(args.urls)
@@ -468,9 +506,16 @@ def main() -> None:
     if shutil.which("git") is None:
         sys.exit("git is not installed or not on PATH.")
 
+    if args.chunker == "omnichunk":
+        try:
+            import omnichunk  # noqa: F401
+        except ImportError:
+            sys.exit('omnichunk is not installed. Run: pip install "omnichunk>=2.3"\n'
+                     "or ingest with: --chunker builtin")
+
     s = Settings(max_file_bytes=args.max_file_kb * 1024, max_chunk_lines=args.max_chunk_lines,
                  overlap_lines=args.overlap_lines, max_chunk_chars=args.max_chunk_chars,
-                 branch=args.branch, keep_clone=args.keep_clone)
+                 branch=args.branch, keep_clone=args.keep_clone, chunker=args.chunker)
 
     out_root = Path(args.output)
     out_root.mkdir(parents=True, exist_ok=True)
