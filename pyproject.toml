@@ -22,6 +22,8 @@ embed = ["sentence-transformers>=3.0", "numpy>=1.24"]
 web = ["fastapi>=0.110", "uvicorn>=0.27"]
 # Structure-aware chunking for cei-ingest (default). Without it, use --chunker builtin.
 chunk = ["omnichunk>=2.3"]
+# Chat window inside Jupyter / Kaggle / Colab notebooks (cei.chat.chat_ui).
+notebook = ["ipywidgets>=8"]
 # Add one group per stage as it is built, so installs stay small, e.g.:
 # store = ["chromadb"]
 # graph = ["networkx"]
@@ -33,6 +35,7 @@ cei-embed = "cei.embed.run:main"
 cei-search = "cei.retrieve.simple:main"
 cei-ask = "cei.generate.ask:main"
 cei-web = "cei.web.app:main"
+cei-chat = "cei.chat.console:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

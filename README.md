@@ -13,6 +13,7 @@ src/cei/
 ├── retrieve/   question -> relevant chunks               basic (brute-force search)
 ├── generate/   question + chunks -> answer (local LLM)   implemented
 ├── web/        local dashboard: add repos + chat         implemented
+├── chat/       chats with memory: text + notebook        implemented
 └── agents/     LLM agents using the stages above         planned
 tests/          offline tests (no network needed)
 ```
@@ -153,6 +154,34 @@ citations, so check the **Sources** list printed after each answer.
 
 To use a different kind of LLM (e.g. a hosted API), subclass `LLM` in
 `src/cei/generate/base.py`.
+
+## Chat (remembers the conversation)
+
+`cei-ask` answers each question on its own. A chat sends the recent
+questions and answers along with each new question, so follow-ups like
+"which file is that in?" work. Opening a chat on a repository that is not
+ingested yet clones, chunks and embeds it first. Ending a chat saves its
+transcript to `rag_data/chats/`.
+
+In a terminal:
+
+```bash
+cei-chat            # then type: start chat <github url> ... end chat ... quit
+```
+
+In a Jupyter, Kaggle or Colab notebook, a chat window with **New chat** and
+**End chat** buttons runs inside the cell output (nothing is exposed to the
+internet; on Kaggle it uses the notebook's GPU):
+
+```python
+from cei.chat import RepoChat, chat_ui
+chat = RepoChat("rag_data")            # models load once and are reused
+chat_ui(chat, repo_url="https://github.com/psf/requests")
+```
+
+`chat_console(chat)` gives the same `start chat` / `end chat` commands in a
+notebook cell if the window does not display. The window needs ipywidgets
+(`pip install -e ".[notebook]"`; preinstalled on Kaggle and Colab).
 
 ## Tests
 
