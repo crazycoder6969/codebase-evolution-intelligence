@@ -193,9 +193,18 @@ cei-eval eval/itsdangerous.jsonl --details    # what was found for each question
 ```
 
 It compares plain search over code (how CEI worked before summaries), plain
-search over everything, and routed search. On `eval/itsdangerous.jsonl`
-with `gte-modernbert`, the right file is in the top 6 for 78% of questions
-with plain search and 94% with routing (broad questions: 50% to 100%).
+search over everything, and routed search. With `gte-modernbert`, top 6:
+
+| Question set | Plain search over code | Routed |
+|---|---|---|
+| `itsdangerous.jsonl` (18) | 78% found, MRR 0.69 | 94% found, MRR 0.90 |
+| `autodan-lll.jsonl` (16, ingested with `--exclude-dir results --exclude-dir data`) | 94% found, MRR 0.81 | 94% found, MRR 0.91 |
+
+The gain is on broad questions; specific ones are unchanged, since their
+top results are the same code search. Part of the broad gain is by design:
+the repository summary always comes first and counts as a right answer, so
+these numbers say the summary is reached, not that it is good. Read it with
+`cei-analyze <repo folder> --show repo`.
 
 ## Ask questions (local LLM with Ollama)
 

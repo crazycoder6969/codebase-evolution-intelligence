@@ -24,6 +24,7 @@ DOC_LANGUAGES = ("markdown", "rst")
 OVERVIEW_HEADINGS = re.compile(
     r"overview|architecture|introduction|about|summary|purpose|what is|how it works|design|motivation",
     re.IGNORECASE)
+SETEXT_RE = re.compile(r"^\s{0,3}(=+|-{2,})\s*$")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 COMMENT_RE = re.compile(r"^\s*(#|//|--|;|/\*+|\*)\s?(.*)$")
 
@@ -100,6 +101,10 @@ def _events(text: str, rst: bool):
             if m:
                 yield ("heading", len(m.group(1)), m.group(2).strip())
                 i += 1
+                continue
+            if stripped and not _is_decoration(stripped) and SETEXT_RE.match(nxt):   # Title\n=====
+                yield ("heading", 1 if nxt.strip()[0] == "=" else 2, stripped)
+                i += 2
                 continue
         if not stripped or _is_decoration(stripped):
             yield ("break",)

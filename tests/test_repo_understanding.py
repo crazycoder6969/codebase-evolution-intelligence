@@ -404,3 +404,8 @@ def test_rest_of_a_split_class_is_added():
     hits = Router(index, emb, graphs={}).retrieve("setup config", k=1)
     assert [h.chunk["id"] for h in hits] == ["c0", "c1"]
     assert hits[1].note == "rest of class Big"
+
+
+def test_setext_markdown_headings():
+    text = "My Tool\n=======\n\nDoes things well.\n\nUsage\n-----\n\nRun it.\n\nSome text\n\n---\n\nMore.\n"
+    assert doc_outline(text)[:2] == [(1, "My Tool", "Does things well."), (2, "Usage", "Run it. Some text More.")]
