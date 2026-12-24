@@ -9,13 +9,14 @@ For each repo URL it:
        - Python  -> by top-level functions/classes (via ast), falls back to lines
        - Markdown -> by headings
        - Others  -> line windows with overlap
-       With --chunker omnichunk (the default) the omnichunk library does the
-       splitting; --chunker builtin uses the splitters above. Files omnichunk
-       can't handle fall back to the built-in splitter.
+       --chunker omnichunk uses the omnichunk library instead (optional);
+       files it can't handle fall back to the built-in splitters above.
   4. Writes:
        output/<owner>__<repo>/documents.jsonl  one record per file (full text)
        output/<owner>__<repo>/chunks.jsonl     one record per chunk (embed these)
        output/<owner>__<repo>/repo_overview.md file tree + README, also added as a chunk
+       output/<owner>__<repo>/graph.json       code graph (see cei-analyze)
+       output/<owner>__<repo>/summaries.jsonl  file/folder/repo summaries (embedded too)
        output/manifest.json                    summary of every repo processed
 
 Each chunk record looks like:
@@ -35,6 +36,7 @@ Usage (after `pip install -e .`):
   cei-ingest https://github.com/psf/requests https://github.com/pallets/flask
   cei-ingest -f repos.txt -o rag_data
   cei-ingest URL --branch dev --max-chunk-lines 80
+  cei-ingest URL --include-dir src --exclude-dir tests
   GITHUB_TOKEN=ghp_xxx cei-ingest https://github.com/me/private-repo
 
   (`python -m cei.ingest.github_to_rag ...` works too.)
@@ -44,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fnmatch
 import hashlib
 import json
 import os
@@ -52,7 +55,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -73,6 +76,23 @@ SKIP_FILES = {
     "Pipfile.lock", "Cargo.lock", "composer.lock", "go.sum", ".DS_Store",
     ".gitignore", ".gitattributes", ".gitmodules", ".dockerignore",
 }
+
+# Shell-style patterns (fnmatch), checked against the file name. Secrets must
+# never be indexed: their text would be stored in rag_data and sent to the LLM.
+SKIP_FILE_PATTERNS = (
+    # secrets and credentials
+    ".env", ".env.*", "*.env", ".envrc", "*.pem", "*.key", "*.p12", "*.pfx",
+    "*.keystore", "*.jks", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*",
+    ".netrc", ".npmrc", ".pypirc", "*.kdbx", "credentials.json", "secrets.*",
+    # lock files and generated or minified code
+    "*.lock", "*-lock.json", "*-lock.yaml", "*.min.js", "*.min.css", "*.map",
+    "*.bundle.js",
+)
+
+
+def should_skip_file(name: str) -> bool:
+    """True for files that must not be indexed (secrets, lock files, generated code)."""
+    return name in SKIP_FILES or any(fnmatch.fnmatch(name, p) for p in SKIP_FILE_PATTERNS)
 
 BINARY_EXTS = {
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".svg", ".webp", ".tiff",
@@ -111,7 +131,9 @@ class Settings:
     max_chunk_chars: int = 6000       # hard cap per chunk (keeps embeddings happy)
     branch: str | None = None
     keep_clone: bool = False
-    chunker: str = "omnichunk"        # "omnichunk" or "builtin"; switch back with --chunker builtin
+    chunker: str = "builtin"          # "builtin" (code-aware, keeps symbol names) or "omnichunk"
+    include_dirs: list[str] = field(default_factory=list)  # only these folders (+ root-level files)
+    exclude_dirs: list[str] = field(default_factory=list)  # skip these folders
 
 
 # ----------------------------------------------------------------------------
@@ -358,11 +380,35 @@ def chunk_file(text: str, language: str, s: Settings, path: str | None = None) -
 # Repo processing
 # ----------------------------------------------------------------------------
 
+def _dir_matches(rel_dir: str, entries: list[str]) -> bool:
+    """An entry without "/" matches a folder of that name anywhere ("tests");
+    an entry with "/" matches that path and everything under it ("docs/old")."""
+    parts = rel_dir.split("/")
+    for entry in entries:
+        entry = entry.strip("/").removeprefix("./")
+        if not entry:
+            continue
+        if "/" in entry:
+            if rel_dir == entry or rel_dir.startswith(entry + "/"):
+                return True
+        elif entry in parts:
+            return True
+    return False
+
+
 def iter_files(root: Path, s: Settings):
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        rel_dir = Path(dirpath).relative_to(root).as_posix()
+        rel_dir = "" if rel_dir == "." else rel_dir
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d not in SKIP_DIRS and not _dir_matches(f"{rel_dir}/{d}".lstrip("/"), s.exclude_dirs))
+        # With --include-dir, keep root-level files (README, pyproject.toml, ...)
+        # plus files under the included folders.
+        if s.include_dirs and rel_dir and not _dir_matches(rel_dir, s.include_dirs):
+            continue
         for name in sorted(filenames):
-            if name in SKIP_FILES:
+            if should_skip_file(name):
                 continue
             p = Path(dirpath) / name
             if p.is_symlink():
@@ -375,6 +421,20 @@ def iter_files(root: Path, s: Settings):
             if is_binary_file(p):
                 continue
             yield p
+
+
+def analyze(repo_out: Path) -> dict | None:
+    """Code graph + file/folder/repo summary cards (no LLM; see cei-analyze).
+    A failure here must not lose the ingested chunks, so it only warns."""
+    try:
+        from cei.summarize.run import analyze_repo
+        stats = analyze_repo(repo_out)
+    except Exception as e:  # noqa: BLE001
+        print(f"    analysis skipped: {type(e).__name__}: {e}")
+        return None
+    print(f"    graph: {stats['graph_nodes']} nodes, {stats['imports']} imports; "
+          f"summaries: {stats['files']} files, {stats['folders']} folders, 1 repo")
+    return stats
 
 
 def build_tree(paths: list[str], limit: int = 400) -> str:
@@ -466,8 +526,9 @@ def process_repo(url: str, out_root: Path, s: Settings) -> dict:
             n_chunks += 1
 
         print(f"    {len(file_paths)} files -> {n_chunks} chunks  ({repo_out})")
+        analysis = analyze(repo_out)
         return {**base_meta, "status": "ok", "files": len(file_paths), "chunks": n_chunks,
-                "languages": lang_counts, "output_dir": str(repo_out)}
+                "languages": lang_counts, "output_dir": str(repo_out), "analysis": analysis}
 
     finally:
         if s.keep_clone:
@@ -491,8 +552,12 @@ def main() -> None:
     ap.add_argument("--overlap-lines", type=int, default=10)
     ap.add_argument("--max-chunk-chars", type=int, default=6000)
     ap.add_argument("--keep-clone", action="store_true", help="Don't delete the cloned repos")
-    ap.add_argument("--chunker", choices=CHUNKERS, default="omnichunk",
-                    help="omnichunk (default) or builtin. Re-run cei-ingest to switch a repo.")
+    ap.add_argument("--chunker", choices=CHUNKERS, default="builtin",
+                    help="builtin (default) or omnichunk. Re-run cei-ingest to switch a repo.")
+    ap.add_argument("--include-dir", action="append", default=[], metavar="DIR",
+                    help="Only ingest this folder (repeatable). Root-level files are always kept.")
+    ap.add_argument("--exclude-dir", action="append", default=[], metavar="DIR",
+                    help="Skip this folder (repeatable), e.g. tests or docs/old")
     args = ap.parse_args()
 
     urls = list(args.urls)
@@ -515,7 +580,8 @@ def main() -> None:
 
     s = Settings(max_file_bytes=args.max_file_kb * 1024, max_chunk_lines=args.max_chunk_lines,
                  overlap_lines=args.overlap_lines, max_chunk_chars=args.max_chunk_chars,
-                 branch=args.branch, keep_clone=args.keep_clone, chunker=args.chunker)
+                 branch=args.branch, keep_clone=args.keep_clone, chunker=args.chunker,
+                 include_dirs=args.include_dir, exclude_dirs=args.exclude_dir)
 
     out_root = Path(args.output)
     out_root.mkdir(parents=True, exist_ok=True)

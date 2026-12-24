@@ -34,8 +34,9 @@ from cei.embed.models import DEFAULT_MODEL as DEFAULT_EMBED_MODEL, MODELS, get_e
 from cei.embed.run import find_repo_dirs
 from cei.generate.base import LLM
 from cei.generate.ollama import DEFAULT_MODEL as DEFAULT_LLM, OllamaError, OllamaLLM, list_models, resolve_host
-from cei.generate.prompt import build_messages, chunk_body, context_budget, source_label
-from cei.retrieve.simple import SimpleIndex, search
+from cei.generate.prompt import build_messages, chunk_body, context_budget, source_label, source_url
+from cei.retrieve.routed import retrieve
+from cei.retrieve.simple import SimpleIndex
 from cei.web.jobs import JobRunner
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -137,7 +138,7 @@ def create_app(data_dir: Path = Path("rag_data"), ollama_host: str | None = None
             raise HTTPException(400, f"No chunks embedded with {req.model!r} for {where}. "
                                      f"Add the repo with this embedding model first.")
         embedder = embedder_for(req.model)
-        hits = search(req.question, embedder, index, req.k)
+        hits = retrieve(req.question, embedder, index, req.k)
         messages, used = build_messages(req.question, hits, context_budget(req.num_ctx))
         llm = make_llm(req.llm, num_ctx=req.num_ctx)
 
@@ -149,6 +150,7 @@ def create_app(data_dir: Path = Path("rag_data"), ollama_host: str | None = None
                         "start_line": h.chunk["metadata"].get("start_line"),
                         "end_line": h.chunk["metadata"].get("end_line"),
                         "language": h.chunk["metadata"].get("language"),
+                        "url": source_url(h), "note": h.note,
                         "text": chunk_body(h)} for i, h in enumerate(used, 1)]
             yield json.dumps({"type": "sources", "sources": sources}) + "\n"
 

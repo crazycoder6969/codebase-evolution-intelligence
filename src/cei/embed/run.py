@@ -39,6 +39,16 @@ def read_chunks(path: Path) -> list[dict]:
         return [json.loads(line) for line in f if line.strip()]
 
 
+def read_repo_records(repo_dir: Path) -> list[dict]:
+    """Everything that gets embedded for a repo: the code chunks from cei-ingest,
+    plus the file/folder/repo summaries from cei-analyze if they exist."""
+    records = read_chunks(repo_dir / "chunks.jsonl")
+    summaries = repo_dir / "summaries.jsonl"
+    if summaries.is_file():
+        records += read_chunks(summaries)
+    return records
+
+
 def find_repo_dirs(target: Path) -> list[Path]:
     """Accept either one repo folder (has chunks.jsonl) or the folder holding many."""
     if (target / "chunks.jsonl").is_file():
@@ -54,7 +64,7 @@ def embed_repo(repo_dir: Path, embedder: Embedder, force: bool = False,
     If `progress` is given it is called as progress(done, total) while
     embedding, after every `progress_every` chunks.
     """
-    chunks = read_chunks(repo_dir / "chunks.jsonl")
+    chunks = read_repo_records(repo_dir)
     out_dir = embeddings_dir(repo_dir, embedder.key)
 
     # Vectors from a previous run can be reused only if the model settings match.

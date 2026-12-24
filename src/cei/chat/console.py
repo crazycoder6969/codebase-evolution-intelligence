@@ -11,7 +11,7 @@ earlier questions and answers, so follow-ups work.
 Usage:
   cei-chat                                    # then type: start chat
   cei-chat https://github.com/psf/requests    # opens a chat straight away
-  cei-chat --llm qwen2.5-coder:3b --chunker builtin
+  cei-chat --llm qwen2.5-coder:3b --chunker omnichunk
 
 In a notebook cell (Kaggle, Colab, Jupyter), `input()` boxes are used:
   from cei.chat import chat_console
@@ -25,7 +25,7 @@ from typing import Callable
 
 from cei.embed.models import DEFAULT_MODEL as DEFAULT_EMBED_MODEL, MODELS
 from cei.generate.ollama import DEFAULT_MODEL as DEFAULT_LLM, OllamaError
-from cei.generate.prompt import source_label
+from cei.generate.prompt import source_label, source_url
 from cei.chat.session import ChatSession, RepoChat
 from cei.ingest.github_to_rag import CHUNKERS
 
@@ -118,6 +118,9 @@ def run_console(chat: RepoChat, repo_url: str | None = None,
             out("\nSources:")
             for i, hit in enumerate(answer.sources, 1):
                 out(f"  [{i}] {source_label(hit)}")
+                url = source_url(hit)
+                if url:
+                    out(f"      {url}")
 
 
 def chat_console(chat: RepoChat | None = None, repo_url: str | None = None, **options) -> RepoChat:
@@ -138,8 +141,8 @@ def main() -> None:
     ap.add_argument("--llm", default=DEFAULT_LLM, help=f"Ollama model (default: {DEFAULT_LLM})")
     ap.add_argument("-k", "--top-k", type=int, default=6, help="Chunks to retrieve per question (default: 6)")
     ap.add_argument("--num-ctx", type=int, default=8192, help="LLM context window in tokens (default: 8192)")
-    ap.add_argument("--chunker", choices=CHUNKERS, default="omnichunk",
-                    help="Chunker for repositories that still need ingesting (default: omnichunk)")
+    ap.add_argument("--chunker", choices=CHUNKERS, default="builtin",
+                    help="Chunker for repositories that still need ingesting (default: builtin)")
     ap.add_argument("--device", default=None, help="Device for the embedding model")
     ap.add_argument("--ollama-host", default=None, help="Default: $OLLAMA_HOST or localhost:11434")
     args = ap.parse_args()

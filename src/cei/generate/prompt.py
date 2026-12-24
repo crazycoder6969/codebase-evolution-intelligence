@@ -6,6 +6,8 @@ the model can cite [1], [2], ... and the user can check the answer.
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
 from cei.generate.base import Message
 from cei.retrieve.simple import Hit
 
@@ -22,9 +24,26 @@ sources came closest. Do not guess or use outside knowledge about this code.
 
 def source_label(hit: Hit) -> str:
     m = hit.chunk["metadata"]
+    if m.get("kind") == "summary":
+        what = "repository summary" if m.get("level") == "repo" else f"{m['path']} ({m['level']} summary)"
+        return f"{m['repo']} {what}"
     where = m["path"] if m.get("start_line") is None else f"{m['path']}:{m['start_line']}-{m['end_line']}"
     symbol = f" ({m['symbol']})" if m.get("symbol") else ""
     return f"{m['repo']} {where}{symbol}"
+
+
+def source_url(hit: Hit) -> str | None:
+    """Permanent GitHub link to the cited lines, pinned to the ingested commit."""
+    m = hit.chunk["metadata"]
+    base, commit, path = m.get("url"), m.get("commit"), m.get("path")
+    if not (base and commit and path):
+        return None
+    if path.startswith("__"):            # repo overview or repo summary
+        return f"{base}/tree/{commit}"
+    if m.get("level") == "folder":
+        return f"{base}/tree/{commit}/{quote(path)}"
+    anchor = f"#L{m['start_line']}-L{m['end_line']}" if m.get("start_line") else ""
+    return f"{base}/blob/{commit}/{quote(path)}{anchor}"
 
 
 def chunk_body(hit: Hit) -> str:

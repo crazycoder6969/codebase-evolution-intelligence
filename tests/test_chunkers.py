@@ -28,13 +28,13 @@ def test_builtin_chunks_are_tagged_and_have_symbols():
     assert "class Thing" in symbols
 
 
-def test_omnichunk_is_the_default():
-    assert g.Settings().chunker == "omnichunk"
+def test_builtin_is_the_default():
+    assert g.Settings().chunker == "builtin"
 
 
 def test_omnichunk_chunks_cover_the_file():
     pytest.importorskip("omnichunk")
-    chunks = g.chunk_file(SAMPLE, "python", g.Settings(), "pkg/m.py")
+    chunks = g.chunk_file(SAMPLE, "python", g.Settings(chunker="omnichunk"), "pkg/m.py")
     assert chunks
     assert all(c.engine == "omnichunk" for c in chunks)
     total_lines = SAMPLE.count("\n") + 1

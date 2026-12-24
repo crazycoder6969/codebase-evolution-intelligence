@@ -19,12 +19,13 @@ import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 
 from cei.embed.base import Embedder
 from cei.embed.models import DEFAULT_MODEL, MODELS, get_embedder
-from cei.embed.run import find_repo_dirs, read_chunks
+from cei.embed.run import find_repo_dirs, read_repo_records
 from cei.embed.storage import EmbeddingSet, embeddings_dir
 
 
@@ -32,36 +33,54 @@ from cei.embed.storage import EmbeddingSet, embeddings_dir
 class Hit:
     score: float
     chunk: dict
+    note: str = ""   # why it was retrieved, when not by plain similarity (e.g. "graph neighbour of x.py")
 
 
 class SimpleIndex:
     """All chunks and vectors for one model, held in memory."""
 
-    def __init__(self, chunks: list[dict], vectors: np.ndarray):
+    def __init__(self, chunks: list[dict], vectors: np.ndarray, repo_dirs: dict[str, Path] | None = None):
         self.chunks = chunks
         self.vectors = vectors
+        self.repo_dirs = repo_dirs or {}   # "owner/repo" -> its folder (for graph.json etc.)
+        self._masks: dict[str, np.ndarray] = {}
 
     @classmethod
     def load(cls, target: Path, model_key: str, repo: str | None = None) -> "SimpleIndex":
         chunks: list[dict] = []
         parts: list[np.ndarray] = []
+        repo_dirs: dict[str, Path] = {}
         for repo_dir in find_repo_dirs(target):
             folder = embeddings_dir(repo_dir, model_key)
             if not (folder / "info.json").is_file():
                 continue
             emb = EmbeddingSet.load(folder)
-            by_id = {c["id"]: c for c in read_chunks(repo_dir / "chunks.jsonl")}
+            by_id = {c["id"]: c for c in read_repo_records(repo_dir)}
             keep = [i for i, cid in enumerate(emb.ids)
                     if cid in by_id and (repo is None or by_id[cid]["metadata"].get("repo") == repo)]
             chunks += [by_id[emb.ids[i]] for i in keep]
             parts.append(emb.vectors[keep])
+            for i in keep[:1]:
+                repo_dirs[by_id[emb.ids[i]]["metadata"]["repo"]] = repo_dir
         vectors = np.concatenate(parts) if parts else np.zeros((0, 1), dtype=np.float32)
-        return cls(chunks, vectors)
+        return cls(chunks, vectors, repo_dirs)
 
-    def search(self, query_vector: np.ndarray, k: int = 5) -> list[Hit]:
+    def mask(self, name: str, where: Callable[[dict], bool]) -> np.ndarray:
+        """Boolean mask of the chunks matching `where`, cached under `name`."""
+        if name not in self._masks:
+            self._masks[name] = np.array([bool(where(c)) for c in self.chunks], dtype=bool)
+        return self._masks[name]
+
+    def search(self, query_vector: np.ndarray, k: int = 5, only: np.ndarray | None = None) -> list[Hit]:
+        """Top-k chunks by cosine similarity; `only` restricts the search to a mask."""
         if not self.chunks:
             return []
         scores = self.vectors @ query_vector
+        if only is not None:
+            if not only.any():
+                return []
+            scores = np.where(only, scores, -np.inf)
+            k = min(k, int(only.sum()))
         top = np.argsort(-scores)[:k]
         return [Hit(float(scores[i]), self.chunks[i]) for i in top]
 

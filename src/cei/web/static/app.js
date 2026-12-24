@@ -221,7 +221,10 @@ function renderSources(msg, id, sources) {
       el("summary", {},
         el("span", { class: "n", text: `[${s.n}]` }),
         el("span", { class: "label", text: s.label }),
-        el("span", { class: "score", text: `score ${s.score.toFixed(3)}` })),
+        s.note ? el("span", { class: "score", text: s.note }) : null,
+        el("span", { class: "score", text: `score ${s.score.toFixed(3)}` }),
+        s.url ? el("a", { class: "score", href: s.url, target: "_blank", rel: "noopener",
+                          text: "GitHub", onclick: (e) => e.stopPropagation() }) : null),
       el("pre", {}, el("code", { text: s.text }))));
   }
   msg.append(wrap);

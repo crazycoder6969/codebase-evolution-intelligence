@@ -1,7 +1,11 @@
 """cei-ask: answer a question about the ingested code with a local LLM.
 
-Pipeline: question -> embed -> retrieve top chunks -> prompt -> LLM -> answer
-with numbered citations, followed by the list of sources.
+Pipeline: question -> embed -> retrieve -> prompt -> LLM -> answer with
+numbered citations, followed by the list of sources (with GitHub links).
+
+Retrieval is routed (see cei.retrieve.routed): broad questions about the
+whole repo get the repo/folder/file summaries and docs; specific questions
+get code chunks plus their graph neighbours. --no-routing turns that off.
 
 Needs: chunks from cei-ingest, vectors from cei-embed, and Ollama running
 with the chosen model pulled (`ollama pull qwen2.5-coder:7b`).
@@ -24,7 +28,9 @@ from cei.embed.models import DEFAULT_MODEL as DEFAULT_EMBED_MODEL, MODELS, get_e
 from cei.generate.base import LLM, TokenHandler
 from cei.generate.ollama import DEFAULT_MODEL as DEFAULT_LLM, OllamaError, OllamaLLM
 from cei.generate.prompt import build_messages, context_budget, source_label
-from cei.retrieve.simple import Hit, SimpleIndex, search
+from cei.generate.prompt import source_url
+from cei.retrieve.routed import classify, retrieve
+from cei.retrieve.simple import Hit, SimpleIndex
 
 
 @dataclass
@@ -35,8 +41,8 @@ class Answer:
 
 def answer_question(question: str, embedder: Embedder, index: SimpleIndex, llm: LLM,
                     k: int = 6, max_context_chars: int = 18000,
-                    on_token: TokenHandler | None = None) -> Answer:
-    hits = search(question, embedder, index, k)
+                    on_token: TokenHandler | None = None, routed: bool = True) -> Answer:
+    hits = retrieve(question, embedder, index, k, routed=routed)
     if not hits:
         return Answer("No indexed code to search. Run cei-ingest and cei-embed first.", [])
     messages, used = build_messages(question, hits, max_context_chars)
@@ -57,6 +63,8 @@ def main() -> None:
     ap.add_argument("--ollama-host", default=None, help="Default: $OLLAMA_HOST or localhost:11434")
     ap.add_argument("--device", default=None, help="Device for the embedding model")
     ap.add_argument("--show-prompt", action="store_true", help="Print the full prompt sent to the LLM")
+    ap.add_argument("--no-routing", action="store_true",
+                    help="Plain top-k similarity search instead of routing broad and specific questions")
     args = ap.parse_args()
 
     index = SimpleIndex.load(Path(args.data), args.model, args.repo)
@@ -69,7 +77,8 @@ def main() -> None:
     budget = context_budget(args.num_ctx)
 
     if args.show_prompt:
-        hits = search(args.question, embedder, index, args.top_k)
+        hits = retrieve(args.question, embedder, index, args.top_k, routed=not args.no_routing)
+        print(f"(question type: {classify(args.question)})")
         messages, _ = build_messages(args.question, hits, budget)
         for m in messages:
             print(f"----- {m['role']} -----\n{m['content']}\n")
@@ -77,14 +86,18 @@ def main() -> None:
 
     try:
         result = answer_question(args.question, embedder, index, llm, k=args.top_k,
-                                 max_context_chars=budget,
+                                 max_context_chars=budget, routed=not args.no_routing,
                                  on_token=lambda t: print(t, end="", flush=True))
     except OllamaError as e:
         sys.exit(f"\n{e}")
 
     print("\n\nSources:")
     for i, hit in enumerate(result.sources, 1):
-        print(f"  [{i}] {source_label(hit)}  (score {hit.score:.3f})")
+        note = f", {hit.note}" if hit.note else ""
+        print(f"  [{i}] {source_label(hit)}  (score {hit.score:.3f}{note})")
+        url = source_url(hit)
+        if url:
+            print(f"      {url}")
 
 
 if __name__ == "__main__":

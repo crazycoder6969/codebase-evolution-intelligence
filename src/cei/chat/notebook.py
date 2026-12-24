@@ -21,7 +21,7 @@ import time
 import warnings
 
 from cei.chat.session import ChatSession, RepoChat
-from cei.generate.prompt import source_label
+from cei.generate.prompt import source_label, source_url
 
 BUBBLE = ("<div style='margin:6px 0;padding:8px 12px;border-radius:8px;white-space:pre-wrap;"
           "font-family:var(--jp-content-font-family, sans-serif);line-height:1.45;{style}'>{body}</div>")
@@ -37,7 +37,13 @@ def _bubble(text: str, style: str, extra_html: str = "") -> str:
 def _sources_html(hits) -> str:
     if not hits:
         return ""
-    items = "<br>".join(f"[{i}] {html.escape(source_label(h))}" for i, h in enumerate(hits, 1))
+    def item(i, h):
+        label = html.escape(source_label(h))
+        url = source_url(h)
+        if url:
+            label = f"<a href='{html.escape(url, quote=True)}' target='_blank'>{label}</a>"
+        return f"[{i}] {label}"
+    items = "<br>".join(item(i, h) for i, h in enumerate(hits, 1))
     return f"<div style='margin-top:8px;font-size:0.85em;color:#555'>Sources:<br>{items}</div>"
 
 

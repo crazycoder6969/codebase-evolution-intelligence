@@ -12,6 +12,10 @@ sent together with the recent questions and answers of the same chat:
 Follow-ups like "why?" or "show me the tests for that" carry little meaning
 on their own, so retrieval also searches with the previous question
 attached, and keeps the best chunks from both searches.
+
+Retrieval is routed (cei.retrieve.routed): questions about the repository as
+a whole get its summaries and docs, specific ones get code plus graph
+neighbours.
 """
 
 from __future__ import annotations
@@ -30,9 +34,10 @@ from cei.embed.run import embed_repo
 from cei.generate.ask import Answer
 from cei.generate.base import LLM, Message, TokenHandler
 from cei.generate.ollama import DEFAULT_MODEL as DEFAULT_LLM, OllamaLLM
-from cei.generate.prompt import SYSTEM_PROMPT, build_messages, context_budget, source_label
+from cei.generate.prompt import SYSTEM_PROMPT, build_messages, context_budget, source_label, source_url
 from cei.ingest.github_to_rag import Settings, parse_github_url, process_repo
-from cei.retrieve.simple import Hit, SimpleIndex, search
+from cei.retrieve.routed import retrieve
+from cei.retrieve.simple import Hit, SimpleIndex
 
 CHAT_NOTE = """
 
@@ -69,7 +74,7 @@ class ChatSession:
 
     def __init__(self, repo: str, embedder: Embedder, index: SimpleIndex, llm: LLM,
                  k: int = 6, num_ctx: int = 8192, history_turns: int = 4,
-                 history_share: float = 0.3, answer_chars_kept: int = 1500):
+                 history_share: float = 0.3, answer_chars_kept: int = 1500, routed: bool = True):
         self.repo = repo
         self.embedder = embedder
         self.index = index
@@ -81,24 +86,32 @@ class ChatSession:
         # rest is left for this question's sources.
         self.history_share = history_share
         self.answer_chars_kept = answer_chars_kept
+        self.routed = routed
         self.turns: list[Turn] = []
         self.started_at = datetime.now()
 
     # ------------------------------------------------------------- retrieval
 
     def retrieve(self, question: str) -> list[Hit]:
-        hits = search(question, self.embedder, self.index, self.k)
-        if self.turns:
-            # Search again with the previous question attached so that short
-            # follow-ups still find the code the conversation is about.
-            follow = search(f"{self.turns[-1].question}\n{question}", self.embedder, self.index, self.k)
-            best: dict[str, Hit] = {}
-            for hit in hits + follow:
-                cid = hit.chunk["id"]
-                if cid not in best or hit.score > best[cid].score:
-                    best[cid] = hit
-            hits = sorted(best.values(), key=lambda h: h.score, reverse=True)[:self.k]
-        return hits
+        hits = retrieve(question, self.embedder, self.index, self.k, routed=self.routed)
+        if not self.turns:
+            return hits
+        # Search again with the previous question attached so that short
+        # follow-ups still find the code the conversation is about.
+        follow = retrieve(question, self.embedder, self.index, self.k, routed=self.routed,
+                          query=f"{self.turns[-1].question}\n{question}")
+        best: dict[str, Hit] = {}
+        for hit in hits + follow:
+            cid = hit.chunk["id"]
+            if cid not in best or hit.score > best[cid].score:
+                best[cid] = hit
+        # Hits with a note were added by the router (repo summary, graph
+        # neighbours, file summaries): keep the repo summary first and the
+        # others after the best matches.
+        pinned = [h for h in best.values() if h.note == "repo summary"]
+        main = sorted((h for h in best.values() if not h.note), key=lambda h: h.score, reverse=True)
+        extra = [h for h in best.values() if h.note and h.note != "repo summary"]
+        return pinned + main[:self.k - len(pinned) if pinned else self.k] + extra[:4]
 
     # ------------------------------------------------------------- prompt
 
@@ -146,7 +159,10 @@ class ChatSession:
         for n, turn in enumerate(self.turns, 1):
             lines += [f"## {n}. {turn.question}", "", turn.answer, ""]
             if turn.sources:
-                lines += ["Sources:"] + [f"- [{i}] {source_label(h)}" for i, h in enumerate(turn.sources, 1)]
+                lines.append("Sources:")
+                for i, h in enumerate(turn.sources, 1):
+                    url = source_url(h)
+                    lines.append(f"- [{i}] [{source_label(h)}]({url})" if url else f"- [{i}] {source_label(h)}")
                 lines.append("")
         return "\n".join(lines)
 
@@ -170,7 +186,7 @@ class RepoChat:
     def __init__(self, data_dir: str | Path = "rag_data", embed_model: str = DEFAULT_EMBED_MODEL,
                  llm_model: str = DEFAULT_LLM, num_ctx: int = 8192, k: int = 6,
                  device: str | None = None, ollama_host: str | None = None,
-                 chunker: str = "omnichunk", embedder: Embedder | None = None,
+                 chunker: str = "builtin", embedder: Embedder | None = None,
                  llm: LLM | None = None):
         self.data_dir = Path(data_dir)
         self.embed_model = embed_model
@@ -214,6 +230,11 @@ class RepoChat:
                 result = process_repo(repo_url, self.data_dir, settings)
             if result.get("status") != "ok":
                 raise RuntimeError(result.get("error") or f"Could not ingest {repo}")
+        elif not (repo_dir / "summaries.jsonl").is_file() and (repo_dir / "documents.jsonl").is_file():
+            # Ingested before summaries existed: add the graph and summary cards now.
+            progress(f"Building the code graph and summaries for {repo} ...")
+            from cei.summarize.run import analyze_repo
+            analyze_repo(repo_dir)
 
         progress(f"Loading embedding model {self.embed_model} ...")
         embedder = self.embedder
