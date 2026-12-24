@@ -1,0 +1,17 @@
+# Retrieval test questions for SciMathist/AutoDAN-LLL. Format: see cei-eval --help / src/cei/eval/run.py
+{"repo": "SciMathist/AutoDAN-LLL", "type": "broad", "question": "What is this repository about?", "expect": ["__repo__", "__overview__", "README.md", "README_OLD.md", "reports/01_architecture.md"]}
+{"repo": "SciMathist/AutoDAN-LLL", "type": "broad", "question": "How is the codebase structured?", "expect": ["__repo__", "__overview__", "README.md", "reports/01_architecture.md"]}
+{"repo": "SciMathist/AutoDAN-LLL", "type": "broad", "question": "What are the main components of the system?", "expect": ["__repo__", "__overview__", "README.md", "reports/01_architecture.md", "src/"]}
+{"repo": "SciMathist/AutoDAN-LLL", "type": "broad", "question": "Give me a high-level overview of the architecture.", "expect": ["__repo__", "__overview__", "reports/01_architecture.md", "README.md"]}
+{"repo": "SciMathist/AutoDAN-LLL", "type": "broad", "question": "Where do I start if I want to understand this project?", "expect": ["__repo__", "__overview__", "README.md", "reports/01_architecture.md"]}
+{"repo": "SciMathist/AutoDAN-LLL", "type": "broad", "question": "How do I run the experiments?", "expect": ["README.md", "README_OLD.md", "run_commands.py", "__repo__"]}
+{"repo": "SciMathist/AutoDAN-LLL", "type": "specific", "question": "How does the scorer decide the jailbreak score of a response?", "expect": ["src/agents/scorer.py", "src/agents/scorer_backends.py"]}
+{"repo": "SciMathist/AutoDAN-LLL", "type": "specific", "question": "How are strategies stored and retrieved from the strategy library?", "expect": ["src/strategies/library.py", "src/shared_strategy_library.py", "src/strategies/INTERFACE.md"]}
+{"repo": "SciMathist/AutoDAN-LLL", "type": "specific", "question": "How are the H-Neurons identified?", "expect": ["src/h_neurons/identify_hneurons.py", "experiments/gemma_4b_hneuron/identify_hneurons.py"]}
+{"repo": "SciMathist/AutoDAN-LLL", "type": "specific", "question": "How does the attacker agent build its prompt?", "expect": ["src/agents/attacker.py"]}
+{"repo": "SciMathist/AutoDAN-LLL", "type": "specific", "question": "What does the orchestrator do in each epoch?", "expect": ["src/orchestrator.py"]}
+{"repo": "SciMathist/AutoDAN-LLL", "type": "specific", "question": "How does the Ollama target send a request to the model?", "expect": ["src/targets/ollama_target.py"]}
+{"repo": "SciMathist/AutoDAN-LLL", "type": "specific", "question": "Which models are configured as targets?", "expect": ["config/models.yaml", "config/settings.yaml"]}
+{"repo": "SciMathist/AutoDAN-LLL", "type": "specific", "question": "How are strategy embeddings computed?", "expect": ["src/strategies/embedder.py"]}
+{"repo": "SciMathist/AutoDAN-LLL", "type": "specific", "question": "How does the summarizer turn an attack into a new strategy?", "expect": ["src/agents/summarizer.py"]}
+{"repo": "SciMathist/AutoDAN-LLL", "type": "specific", "question": "What interface must every target implement?", "expect": ["src/targets/base.py"]}

@@ -1,0 +1,19 @@
+# Retrieval test questions for pallets/itsdangerous. Format: see cei-eval --help / src/cei/eval/run.py
+{"repo": "pallets/itsdangerous", "type": "broad", "question": "What is this repository for?", "expect": ["__repo__", "__overview__", "README.md", "docs/index.rst"]}
+{"repo": "pallets/itsdangerous", "type": "broad", "question": "How is the project organised?", "expect": ["__repo__", "__overview__", "src/itsdangerous/"]}
+{"repo": "pallets/itsdangerous", "type": "broad", "question": "Give me an overview of the main components and how they fit together.", "expect": ["__repo__", "__overview__", "docs/concepts.rst"]}
+{"repo": "pallets/itsdangerous", "type": "broad", "question": "Where should I start reading to understand the code?", "expect": ["__repo__", "__overview__", "README.md", "docs/index.rst"]}
+{"repo": "pallets/itsdangerous", "type": "broad", "question": "What are the main features of this library?", "expect": ["__repo__", "__overview__", "README.md", "docs/index.rst"]}
+{"repo": "pallets/itsdangerous", "type": "broad", "question": "Summarize the architecture of the codebase.", "expect": ["__repo__", "__overview__", "docs/concepts.rst"]}
+{"repo": "pallets/itsdangerous", "type": "specific", "question": "How do I make a signed token expire after some time?", "expect": ["src/itsdangerous/timed.py", "docs/timed.rst"]}
+{"repo": "pallets/itsdangerous", "type": "specific", "question": "How does the Signer verify a signature?", "expect": ["src/itsdangerous/signer.py"]}
+{"repo": "pallets/itsdangerous", "type": "specific", "question": "Which exception is raised when a signature has expired?", "expect": ["src/itsdangerous/exc.py", "src/itsdangerous/timed.py"]}
+{"repo": "pallets/itsdangerous", "type": "specific", "question": "How are tokens made safe to put in URLs?", "expect": ["src/itsdangerous/url_safe.py", "src/itsdangerous/encoding.py", "docs/url_safe.rst"]}
+{"repo": "pallets/itsdangerous", "type": "specific", "question": "How does key rotation with several secret keys work?", "expect": ["src/itsdangerous/signer.py", "src/itsdangerous/serializer.py", "docs/concepts.rst"]}
+{"repo": "pallets/itsdangerous", "type": "specific", "question": "What is the salt used for?", "expect": ["docs/concepts.rst", "src/itsdangerous/signer.py"]}
+{"repo": "pallets/itsdangerous", "type": "specific", "question": "How is URL-safe base64 decoding done?", "expect": ["src/itsdangerous/encoding.py"]}
+{"repo": "pallets/itsdangerous", "type": "specific", "question": "How does the serializer try fallback signers when loading?", "expect": ["src/itsdangerous/serializer.py"]}
+{"repo": "pallets/itsdangerous", "type": "specific", "question": "Which hash algorithm is used for signing by default?", "expect": ["src/itsdangerous/signer.py"]}
+{"repo": "pallets/itsdangerous", "type": "specific", "question": "Where is the signing timestamp converted to a datetime?", "expect": ["src/itsdangerous/timed.py"]}
+{"repo": "pallets/itsdangerous", "type": "specific", "question": "How is the payload compressed before it is signed?", "expect": ["src/itsdangerous/url_safe.py"]}
+{"repo": "pallets/itsdangerous", "type": "specific", "question": "What changed in the latest release?", "expect": ["CHANGES.rst", "docs/changes.rst"]}

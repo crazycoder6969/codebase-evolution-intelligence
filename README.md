@@ -1,7 +1,7 @@
 # codebase-evolution-intelligence
 A temporal code intelligence system that analyses Python repositories, Git history, code dependencies and software evolution using GraphRAG and AI agents.
 
-> **Status:** early. A basic RAG works end to end: ingest, embed, search, and answer with a local LLM. The other stages are planned (see the roadmap).
+> **Status:** early. A RAG works end to end: ingest, a code graph, file/folder/repo summaries, embed, routed search, and answers with a local LLM, in a chat that remembers the conversation. Git history is next (see the roadmap).
 
 ## Layout
 
@@ -9,12 +9,15 @@ A temporal code intelligence system that analyses Python repositories, Git histo
 src/cei/
 ├── ingest/     repos -> files -> chunks (JSONL)          implemented
 ├── embed/      chunks -> vectors (local models)          implemented
-├── store/      vector index, later the code graph        planned
-├── retrieve/   question -> relevant chunks               basic (brute-force search)
+├── graph/      code graph from ast: imports, calls, ...   implemented
+├── summarize/  file / folder / repo summaries            implemented
+├── retrieve/   question -> relevant chunks (routed)      implemented
+├── eval/       retrieval test questions + metrics        implemented
 ├── generate/   question + chunks -> answer (local LLM)   implemented
 ├── web/        local dashboard: add repos + chat         implemented
 ├── chat/       chats with memory: text + notebook        implemented
 └── agents/     LLM agents using the stages above         planned
+eval/           test question sets for cei-eval
 tests/          offline tests (no network needed)
 ```
 
@@ -76,11 +79,58 @@ For each repo this writes `rag_data/<owner>__<repo>/` with:
 | `chunks.jsonl` | one record per chunk (`id`, `text`, `metadata`): the input for embedding |
 | `documents.jsonl` | one record per file, full text |
 | `repo_overview.md` | languages, file tree, README excerpt |
+| `graph.json` | code graph (see below) |
+| `summaries.jsonl` | one summary per file, per folder and for the repo (embedded like chunks) |
 
 plus `rag_data/manifest.json` summarising the run. Python files are chunked
 by top-level function/class, Markdown by heading, everything else by
-overlapping line windows. Set `GITHUB_TOKEN` to ingest private repos.
+overlapping line windows (`--chunker omnichunk` uses the
+[omnichunk](https://pypi.org/project/omnichunk/) library instead, after
+`pip install -e ".[chunk]"`). Set `GITHUB_TOKEN` to ingest private repos.
 Run `cei-ingest --help` for all options. `rag_data/` is git-ignored.
+
+Files that may hold secrets (`.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa`,
+`.netrc`, `.npmrc`, `credentials.json`, ...) and generated files (lock
+files, `*.min.js`, source maps) are never ingested. To limit what is read:
+
+```bash
+cei-ingest URL --include-dir src --include-dir docs   # only these folders (+ files at the root)
+cei-ingest URL --exclude-dir tests --exclude-dir docs/old
+```
+
+A name without `/` matches a folder of that name anywhere; a path with `/`
+matches that folder.
+
+## Code graph and summaries
+
+At the end of `cei-ingest`, each repo is analysed without any LLM:
+
+- **Code graph** (`graph.json`, built with Python's `ast`): modules, classes
+  and functions with their lines, signatures and docstrings; which modules
+  import which (relative imports resolved), which classes inherit from
+  which, and an approximate list of which functions call which; entry points
+  (`if __name__ == "__main__"` and `[project.scripts]`).
+- **Summary cards** (`summaries.jsonl`): one per file (purpose from its
+  docstring or first heading, what it defines, what it uses, what uses it),
+  one per folder (its files and what they are for, which folders it depends
+  on), and one for the repository (description, README intro, layout, most
+  used modules, entry points, documentation). They are embedded with the
+  chunks, so questions about purpose and structure can find them.
+
+Optionally, a local LLM writes a short summary on top of each card,
+bottom-up (files, then folders, then the repo). Results are cached by input,
+so re-running only summarises what changed. It is slow on a CPU (one model
+call per code file) but fine on a GPU:
+
+```bash
+cei-analyze rag_data/psf__requests --llm qwen2.5-coder:7b
+cei-embed rag_data                                   # embeds the new summaries
+cei-analyze rag_data/psf__requests --show repo       # print the repo summary
+cei-analyze rag_data/psf__requests --show diagram    # folder dependencies as Mermaid
+```
+
+Repos ingested before this existed: run `cei-analyze rag_data` then
+`cei-embed rag_data` (or just open them in a chat, which does it).
 
 ## Embed the chunks
 
@@ -118,7 +168,34 @@ cei-search "where is the github url parsed?"
 cei-search "how are markdown files split?" --model qwen3-0.6b -k 3 --repo psf/requests
 ```
 
-Use the same `--model` the chunks were embedded with.
+Use the same `--model` the chunks were embedded with. `cei-search` is a
+plain similarity search; `cei-ask`, the chat and the dashboard route
+questions (below).
+
+## Routing broad and specific questions
+
+Questions about the repository as a whole ("what is this repo for?", "how
+is it organised?", "where do I start?") get the repository summary first,
+then folder and file summaries and documentation. Other questions get code
+chunks first, then the rest of a class or function that was split across
+chunks, its graph neighbours (what it calls or inherits from, and what calls
+it) and the summary of its file. Each source is listed with a GitHub link to
+the exact lines at the ingested commit. `cei-ask --no-routing` turns this off.
+
+## Measure retrieval
+
+`cei-eval` checks, without an LLM, whether the files that answer a question
+are retrieved. Question sets are JSONL files in `eval/`:
+
+```bash
+cei-eval eval/itsdangerous.jsonl              # needs pallets/itsdangerous ingested + embedded
+cei-eval eval/itsdangerous.jsonl --details    # what was found for each question
+```
+
+It compares plain search over code (how CEI worked before summaries), plain
+search over everything, and routed search. On `eval/itsdangerous.jsonl`
+with `gte-modernbert`, the right file is in the top 6 for 78% of questions
+with plain search and 94% with routing (broad questions: 50% to 100%).
 
 ## Ask questions (local LLM with Ollama)
 
@@ -191,7 +268,7 @@ pytest
 
 ## Roadmap
 
-1. **Basic RAG:** ~~embed chunks~~, ~~answer with a local LLM~~ (done); next: better retrieval (keyword search, reranking), an evaluation set, a vector database.
-2. **Git history:** commits, diffs, authors and dates per file and function (the temporal part).
-3. **Code graph:** imports, calls and inheritance in a graph store (the GraphRAG part).
+1. **Basic RAG:** ~~embed chunks~~, ~~answer with a local LLM~~, ~~chat memory~~, ~~evaluation set~~ (done); next: keyword search and reranking.
+2. **Repo understanding:** ~~code graph~~, ~~file/folder/repo summaries~~, ~~routing~~ (done); next: a codemap (a guided tour of a flow, with diagrams) and a generated wiki.
+3. **Git history:** commits, diffs, authors and dates per file and function (the temporal part).
 4. **Agents:** an LLM that picks between vector search, graph queries and history lookups.
