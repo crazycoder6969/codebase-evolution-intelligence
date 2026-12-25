@@ -113,7 +113,7 @@ def reach(graph: CodeGraph, node_id: str, depth: int = 4) -> int:
         nxt = []
         for n in frontier:
             for e in calls_from(graph, n):
-                if e["target"] not in seen:
+                if e["target"] not in seen and not _is_record(graph, e["target"]):
                     seen.add(e["target"])
                     nxt.append(e["target"])
         frontier = nxt
@@ -160,6 +160,10 @@ def trace(graph: CodeGraph, start: str, max_depth: int = 4, max_steps: int = 32)
 
     visit(start, 0, None, None)
     return steps, truncated
+
+
+def _is_record(graph: CodeGraph, node_id: str) -> bool:
+    return graph.nodes[node_id]["kind"] == "class" and not _has_methods(graph, node_id)
 
 
 def _has_methods(graph: CodeGraph, class_id: str) -> bool:
@@ -249,9 +253,20 @@ def busiest(graph: CodeGraph) -> str | None:
     return max(funcs, key=lambda nid: reach(graph, nid)) if funcs else None
 
 
-def retrieved_start(graph: CodeGraph, hits) -> tuple[str, str] | None:
-    """Best start among the retrieved code: relevant, and driving a larger flow."""
-    best, best_score = None, 0.0
+def _stems(text: str) -> set[str]:
+    return {w.lower()[:5] for w in re.findall(r"[A-Za-z]{4,}", topic_of(text))}
+
+
+def retrieved_start(graph: CodeGraph, hits, request: str = "") -> tuple[str, str] | None:
+    """Best start among the retrieved code.
+
+    Relevance (search rank) times a bonus for driving a flow (capped, so a
+    huge loop does not beat the function the question is about) times a
+    bonus for sharing words with the request ("scored" -> score()). Classes
+    without methods and functions that call nothing are only used if
+    nothing else was found."""
+    stems = _stems(request)
+    best, best_score, fallback = None, 0.0, None
     for rank, hit in enumerate(hits):
         m = hit.chunk["metadata"]
         if m.get("kind") == "summary" or m.get("start_line") is None:
@@ -262,13 +277,26 @@ def retrieved_start(graph: CodeGraph, hits) -> tuple[str, str] | None:
         options = [node["id"]]
         if node["kind"] == "class":                     # a class chunk: its methods are the flows
             options += [n["id"] for n in graph.symbols_in(m["path"]) if n["id"].startswith(node["id"] + ".")]
+        side = 0.5 if SIDE_FOLDERS.search(m["path"]) else 1.0     # experiments/, tests/, ...
         for nid in options:
-            score = (1 / (1 + rank)) * math.log2(2 + reach(graph, nid))
+            fallback = fallback or nid
+            r = reach(graph, nid)
+            if r == 0 or nid.rsplit(".", 1)[-1].startswith("__"):    # constructors set up, they are no flow
+                continue
+            name = nid.lower()            # file path and qualified name: "pipeline" matches ..._pipeline.py
+            shared = sum(1 for st in stems if st in name)
+            flow = 1 + math.log2(1 + min(r, 8)) / math.log2(9)          # 1.3 (one call) .. 2 (8 or more)
+            score = side / math.sqrt(1 + rank) * flow * (1 + shared)
             if score > best_score:
                 best, best_score = nid, score
-    if best is None:
+    if best is None and fallback is None:
         return None
-    return best, "it is the code that best matches the request and drives the largest flow"
+    return best or fallback, "it is the code that best matches the request and drives a flow"
+
+
+def codemap_query(text: str) -> str:
+    """The request without the codemap words, for searching the code."""
+    return re.sub(r"\s+", " ", CODEMAP_REQUEST.sub(" ", text)).strip() or text
 
 
 def topic_of(text: str) -> str:
@@ -293,7 +321,7 @@ def choose_start(graph: CodeGraph, request: str, hits=None, start: str | None = 
     if callable(hits):                # retrieval is only run when it is needed
         hits = hits()
     if hits:
-        found = retrieved_start(graph, hits)
+        found = retrieved_start(graph, hits, request)
         if found:
             return found
     found = main_entry(graph)

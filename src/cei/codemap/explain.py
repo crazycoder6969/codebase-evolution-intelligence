@@ -16,17 +16,21 @@ function or class, indented under the step that calls it, with its code. \
 Answer in exactly this format and nothing else:
 
 Overview: <2-3 sentences: what this flow does from start to end>
-1. <one sentence: what step 1 does in this flow>
-2. <one sentence for step 2>
+1. <step 1 name>: <one sentence: what it does in this flow>
+2. <step 2 name>: <one sentence>
 ...
 
-Write one line for every step number, in order. Say what each step does for \
-the flow (for example "picks the target model", "scores the reply"), based \
-on its code; do not just repeat its name. Do not invent steps."""
+Write exactly one line per step, for every step in the list, in order, each \
+starting with the step's number and name as given. Do not merge or skip \
+steps. Say what each step does for the flow (for example "picks the target \
+model", "scores the reply"), based on its code; do not just repeat its name."""
 
 
 def explain_prompt(cm: Codemap, sources: dict[str, str], max_chars: int = 16000) -> str:
-    head = [f"Repository: {cm.repo}", f"Flow starting at {cm.start.split('::', 1)[-1]}", ""]
+    head = [f"Repository: {cm.repo}", f"Flow starting at {cm.start.split('::', 1)[-1]}", "",
+            f"The {len(cm.steps)} steps to explain:"]
+    head += [f"{s.number}. {s.name}" for s in cm.steps]
+    head += ["", "The code of each step:", ""]
     per_step = max(300, max_chars // max(1, len(cm.steps)))
     body = []
     for s in cm.steps:
@@ -41,6 +45,14 @@ def explain_prompt(cm: Codemap, sources: dict[str, str], max_chars: int = 16000)
 
 
 STEP_LINE = re.compile(r"^\s*(?:step\s*)?(\d+)[.):]\s*(.+)$", re.I)
+# "name: text", "name() - text", "name in path/file.py (calls it from step 3): text"
+NAMED = re.compile(r"^(?:new\s+)?([\w.]+)(?:\(\))?(?:\s+in\s+\S+)?(?:\s*\([^)]*\))?\s*[:\-\u2013\u2014]\s*(.+)$")
+
+
+def _matches(step, name: str) -> bool:
+    name = name.lower().removeprefix("new ").strip()
+    full = step.name.lower()
+    return name == full or name == full.rsplit(".", 1)[-1] or full.endswith("." + name)
 
 
 def apply_explanation(cm: Codemap, text: str) -> int:
@@ -54,9 +66,15 @@ def apply_explanation(cm: Codemap, text: str) -> int:
         line = line.strip().strip("*").strip()
         m = STEP_LINE.match(line)
         if m and int(m.group(1)) in numbers:
-            numbers[int(m.group(1))].text = m.group(2).strip().strip("*").strip()
-            done += 1
             in_overview = False
+            step = numbers[int(m.group(1))]
+            # The line must name its step: a model that merges or skips steps
+            # would otherwise put sentences on the wrong ones.
+            named = NAMED.match(re.sub(r"[*`]", "", m.group(2)).strip())   # **name**: / `name` -
+            if not named or not _matches(step, named.group(1)):
+                continue
+            step.text = named.group(2).strip()
+            done += 1
         elif line.lower().startswith("overview:"):
             overview = [line.split(":", 1)[1].strip()]
             in_overview = True

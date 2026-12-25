@@ -16,7 +16,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from cei.codemap.build import build_codemap, load_sources, save, to_text
+from cei.codemap.build import build_codemap, codemap_query, load_sources, save, to_text
 from cei.embed.run import find_repo_dirs
 from cei.graph.build import GRAPH_VERSION, CodeGraph
 
@@ -71,7 +71,7 @@ def main(argv: list[str] | None = None) -> None:
         index = SimpleIndex.load(repo_dir, embedder.key)
         if not len(index.chunks):
             return []
-        return retrieve(request, embedder, index, 8, route="specific")
+        return retrieve(codemap_query(request), embedder, index, 8, route="specific")
 
     try:
         cm = build_codemap(graph, request, hits if request else None, args.start, args.depth, args.steps)

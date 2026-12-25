@@ -28,7 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from cei.codemap.build import build_codemap, is_codemap_request, load_sources, save as save_codemap, to_html, to_text
+from cei.codemap.build import build_codemap, codemap_query, is_codemap_request, load_sources, save as save_codemap, to_html, to_text
 from cei.embed.base import Embedder
 from cei.embed.models import DEFAULT_MODEL as DEFAULT_EMBED_MODEL, get_embedder
 from cei.embed.run import embed_repo
@@ -182,7 +182,8 @@ class ChatSession:
                           "Open the chat again to rebuild it.", [])
 
         def hits():
-            return retrieve(question, self.embedder, self.index, self.k, routed=self.routed, route="specific")
+            return retrieve(codemap_query(question), self.embedder, self.index, 8, routed=self.routed,
+                            route="specific")
         try:
             cm = build_codemap(graph, question, hits)
         except ValueError as e:

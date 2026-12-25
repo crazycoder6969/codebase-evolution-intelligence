@@ -245,14 +245,20 @@ def test_explanation_is_parsed_into_the_steps(graph):
     sources = {d["metadata"]["path"]: d["text"] for d in documents()}
     prompt = explain_prompt(cm, sources)
     assert "Step 2: Attacker.generate in app/agent.py (calls it from step 1)" in prompt
+    assert "The 5 steps to explain:\n1. Loop.step\n2. Attacker.generate\n" in prompt
     assert 'return goal + "!"' in prompt
     n = apply_explanation(cm, "Overview: One attack round.\nIt runs once per goal.\n"
-                              "1. **Runs one round.**\nStep 2: writes the prompt\n9. not a step\n")
+                              "1. **Loop.step**: Runs one round.\nStep 2: `generate` - writes the prompt\n"
+                              "9. not a step\n"
+                              "4. Loop.log: a merged line naming another step is dropped\n")
     assert n == 2
+    assert apply_explanation(cm, "5. Loop.log in app/loop.py (calls it from step 1): prints it") == 1
+    assert cm.steps[4].text == "prints it"
     assert cm.overview == "One attack round. It runs once per goal."
     assert cm.steps[0].text == "Runs one round."
     assert cm.steps[1].text == "writes the prompt"
     assert cm.steps[2].text == "Score one reply."         # kept its docstring
+    assert cm.steps[3].text == ""                          # Base.check: the line named Loop.log
 
 
 def test_outputs(graph, tmp_path):
@@ -299,7 +305,7 @@ def repo(tmp_path):
 def test_chat_makes_a_codemap(repo):
     embedder = FakeEmbedder()
     index = SimpleIndex.load(repo, embedder.key, "o/app")
-    llm = ScriptedLLM("Overview: Runs the attack loop.\n1. Starts the program.\n3. Runs every goal.")
+    llm = ScriptedLLM("Overview: Runs the attack loop.\n1. main: Starts the program.\n3. Loop.run: Runs every goal.")
     session = ChatSession("o/app", embedder, index, llm)
     streamed = []
     answer = session.ask("Can you make a codemap about the repository?", on_token=streamed.append)
@@ -320,7 +326,7 @@ def test_notebook_window_shows_the_codemap(repo):
     from cei.chat.notebook import ChatWindow
     from cei.chat.session import RepoChat
 
-    chat = RepoChat(repo, embedder=FakeEmbedder(), llm=ScriptedLLM("Overview: <b>loop</b>\n1. Starts."))
+    chat = RepoChat(repo, embedder=FakeEmbedder(), llm=ScriptedLLM("Overview: <b>loop</b>\n1. main: Starts."))
     window = ChatWindow(chat, "https://github.com/o/app")
     window.new_chat()
     window.question.value = "make a codemap of the repository"
@@ -328,3 +334,30 @@ def test_notebook_window_shows_the_codemap(repo):
     reply = window.messages.children[1].value
     assert "<svg" in reply and "Codemap: main" in reply and "Saved " in reply
     assert "<b>loop</b>" not in reply and "&lt;b&gt;loop&lt;/b&gt;" in reply     # model text is escaped
+
+
+def test_codemap_query_drops_the_codemap_words():
+    from cei.codemap.build import codemap_query
+    assert codemap_query("Can you make a codemap of how an attack is scored?") == \
+        "Can you make a of how an attack is scored?"
+    assert codemap_query("codemap") == "codemap"
+
+
+def test_side_folders_rank_lower(graph):
+    class H:
+        def __init__(self, path, line):
+            self.chunk = {"metadata": {"path": path, "start_line": line, "end_line": line + 1}}
+    # deploy/ship.py is the top hit, but deployment scripts rank lower than project code
+    node, _ = choose_start(graph, "codemap of shipping", [H("deploy/ship.py", 1), H("app/loop.py", 13)])
+    assert node == "app/loop.py::Loop.run"
+
+
+def test_retrieved_start_prefers_flows_named_like_the_request(graph):
+    class H:
+        def __init__(self, path, line):
+            self.chunk = {"metadata": {"path": path, "start_line": line, "end_line": line + 1}}
+    # records.Result (a dataclass) is the top hit but calls nothing; Loop.run drives a bigger
+    # flow, but the request is about scoring
+    hits = [H("app/records.py", 5), H("app/loop.py", 13), H("app/scorer.py", 12)]
+    node, _ = choose_start(graph, "codemap of how a reply is scored", hits)
+    assert node == "app/scorer.py::Scorer.score"
