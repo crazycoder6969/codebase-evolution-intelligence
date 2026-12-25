@@ -120,9 +120,10 @@ class ChatSession:
         # Hits with a note were added by the router (repo summary, graph
         # neighbours, file summaries): keep the repo summary first and the
         # others after the best matches.
-        pinned = [h for h in best.values() if h.note == "repo summary"]
+        pins = ("repo summary", "config summary")
+        pinned = [h for h in best.values() if h.note in pins]
         main = sorted((h for h in best.values() if not h.note), key=lambda h: h.score, reverse=True)
-        extra = [h for h in best.values() if h.note and h.note != "repo summary"]
+        extra = [h for h in best.values() if h.note and h.note not in pins]
         return pinned + main[:self.k - len(pinned) if pinned else self.k] + extra[:4]
 
     # ------------------------------------------------------------- prompt

@@ -518,3 +518,23 @@ def test_chat_follow_up_stays_on_the_repo_summary(repo):
     first, second = session.turns
     assert first.route == second.route == "broad"
     assert second.sources[0].chunk["id"] == "o/r:summary:repo:__repo__"
+
+
+def test_inventory_question_pins_the_config_that_lists_models(tmp_path):
+    from cei.retrieve.routed import inventory_keys
+    from cei.summarize.structured import describe
+    assert inventory_keys("What are the different LLMs used?") [0] == "model"
+    assert inventory_keys("Which libraries does it need?")[0] == "package"
+    assert describe("requirements.txt", "text", "numpy>=1.2\n# c\ntorch==2.1 ; python_version>'3'\n-e .\n") == \
+        ["Values of 'package': numpy, torch"]
+
+    repo_dir = write_repo(tmp_path / "o__r")
+    with open(repo_dir / "documents.jsonl", "a") as f:
+        f.write(json.dumps({"id": "o/r:config/models.yaml", "text": MODELS_YAML,
+                            "metadata": {**META, "path": "config/models.yaml", "language": "yaml",
+                                         "lines": 17}}) + "\n")
+    analyze_repo(repo_dir)
+    embed_repo(repo_dir, FakeEmbedder())
+    hits = retrieve("Which LLMs are used?", FakeEmbedder(), SimpleIndex.load(tmp_path, "fake"), k=4)
+    assert [h.note for h in hits[:2]] == ["repo summary", "config summary"]
+    assert hits[1].chunk["metadata"]["path"] == "config/models.yaml"

@@ -45,7 +45,8 @@ def list_models(host: str | None = None, timeout: float = 5) -> list[str]:
 
 class OllamaLLM(LLM):
     def __init__(self, model: str = DEFAULT_MODEL, host: str | None = None,
-                 num_ctx: int = 8192, temperature: float = 0.1, timeout: float = 600):
+                 num_ctx: int = 8192, temperature: float = 0.1, timeout: float = 600,
+                 max_tokens: int = 1500, repeat_penalty: float = 1.15):
         self.name = model
         self.host = resolve_host(host)
         # Ollama's default context window is small (2048-4096 tokens depending
@@ -53,6 +54,10 @@ class OllamaLLM(LLM):
         # window is always set explicitly. Bigger windows use more memory.
         self.num_ctx = num_ctx
         self.temperature = temperature
+        # Small models sometimes repeat a list forever; a cap on the answer
+        # length and a repeat penalty keep that from filling the context.
+        self.max_tokens = max_tokens
+        self.repeat_penalty = repeat_penalty
         self.timeout = timeout
 
     def chat(self, messages: list[Message], on_token: TokenHandler | None = None) -> str:
@@ -60,7 +65,8 @@ class OllamaLLM(LLM):
             "model": self.name,
             "messages": messages,
             "stream": True,
-            "options": {"num_ctx": self.num_ctx, "temperature": self.temperature},
+            "options": {"num_ctx": self.num_ctx, "temperature": self.temperature,
+                        "num_predict": self.max_tokens, "repeat_penalty": self.repeat_penalty},
         }).encode()
         request = urllib.request.Request(f"{self.host}/api/chat", data=body,
                                          headers={"Content-Type": "application/json"})

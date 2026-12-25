@@ -94,6 +94,7 @@ def test_ollama_streams_reply_and_sends_context_window(ollama_url):
     assert reply == "Hello, world [1]" and pieces == ["Hello", ", ", "world [1]"]
     sent = FakeOllama.requests[0]
     assert sent["stream"] is True and sent["options"]["num_ctx"] == 4096
+    assert sent["options"]["num_predict"] == 1500 and sent["options"]["repeat_penalty"] > 1
 
 
 def test_ollama_missing_model_says_how_to_pull(ollama_url):

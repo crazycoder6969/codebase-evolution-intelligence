@@ -23,7 +23,8 @@ DATA_MIN_LINES = 200          # JSON files longer than this are data, not config
 # keys whose values name things worth listing
 NAMING_KEYS = {"model", "model_name", "model_id", "models", "name", "provider", "backend", "engine",
                "image", "dataset", "datasets", "target", "targets", "target_type", "type", "base_url",
-               "pipeline", "model_class", "tokenizer", "embedding_model", "llm"}
+               "pipeline", "model_class", "tokenizer", "embedding_model", "llm", "dependencies"}
+REQUIREMENTS = re.compile(r"(^|/)requirements[\w.-]*\.(txt|in)$", re.IGNORECASE)
 
 YAML_KEY = re.compile(r"^(\s*)(?:-\s+)?([A-Za-z0-9_.\-/]+)\s*:(?:\s+(.*?))?\s*$")
 
@@ -33,7 +34,19 @@ def is_data_file(path: str, language: str, lines: int) -> bool:
 
 
 def is_structured(path: str, language: str) -> bool:
-    return language in STRUCTURED_LANGUAGES or path.lower().endswith(DATA_SUFFIXES)
+    return (language in STRUCTURED_LANGUAGES or path.lower().endswith(DATA_SUFFIXES)
+            or bool(REQUIREMENTS.search(path)))
+
+
+def describe_requirements(text: str) -> list[str]:
+    packages = []
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line and not line.startswith("-"):
+            name = re.split(r"[\s<>=!~;\[@]", line, maxsplit=1)[0]
+            if name and name not in packages:
+                packages.append(name)
+    return [f"Values of 'package': {', '.join(packages[:80])}"] if packages else []
 
 
 def _clean(value: str) -> str:
@@ -174,6 +187,8 @@ def describe_toml(text: str) -> tuple[list[str], dict[str, list[str]]]:
 def describe(path: str, language: str, text: str) -> list[str]:
     """Card lines for a config or data file ([] if it cannot be read)."""
     lower = path.lower()
+    if REQUIREMENTS.search(path):
+        return describe_requirements(text)
     if lower.endswith((".jsonl", ".ndjson")):
         outline, values = describe_json(text, jsonl=True)
     elif lower.endswith((".csv", ".tsv")):

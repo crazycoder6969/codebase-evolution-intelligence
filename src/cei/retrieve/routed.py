@@ -80,6 +80,27 @@ INVENTORY = re.compile(
     r"(models?|llms?|language models|libraries|dependencies|packages|frameworks|languages|datasets|"
     r"tools|apis|providers|backends|services|config(uration)?s?|settings)\b",
     re.IGNORECASE)
+# Which "Values of '<key>'" lines in config summaries answer an inventory question.
+INVENTORY_KEYS = [
+    (re.compile(r"models?|llms?|language models", re.I),
+     ("model", "models", "model_name", "model_id", "llm", "embedding_model")),
+    (re.compile(r"datasets?", re.I), ("dataset", "datasets")),
+    (re.compile(r"providers?|backends?|apis?|services?", re.I), ("provider", "backend", "base_url", "engine")),
+    (re.compile(r"libraries|dependencies|packages|frameworks", re.I), ("package", "dependencies")),
+]
+
+
+def inventory_keys(question: str) -> tuple[str, ...]:
+    m = INVENTORY.search(question)
+    if not m:
+        return ()
+    noun = m.group(5)
+    for pattern, keys in INVENTORY_KEYS:
+        if pattern.fullmatch(noun):
+            return keys
+    return ()
+
+
 # Questions that are about results or data: data files are not ranked down for these.
 ABOUT_DATA = re.compile(
     r"\b(results?|data|dataset|json|jsonl|csv|scores?|asr|metrics?|accuracy|numbers?|logs?|outputs?|"
@@ -214,12 +235,26 @@ class Router:
         qv = self.embedder.embed_query(query or question)
         penalize = not ABOUT_DATA.search(question)
         if (route or classify(question)) == "broad" and self.summaries.any():
-            return self.broad(qv, k, config=bool(INVENTORY.search(question)), penalize=penalize)
+            return self.broad(qv, k, config=bool(INVENTORY.search(question)), penalize=penalize,
+                              keys=inventory_keys(question))
         return self.specific(qv, k, penalize=penalize)
 
-    def broad(self, qv: np.ndarray, k: int, config: bool = False, penalize: bool = True) -> list[Hit]:
+    def broad(self, qv: np.ndarray, k: int, config: bool = False, penalize: bool = True,
+              keys: tuple[str, ...] = ()) -> list[Hit]:
         pinned = [self._hit(i, qv, "repo summary") for i in np.flatnonzero(self.repo_summaries)]
         pinned = sorted(pinned, key=lambda h: -h.score)[:2]
+        if keys:
+            # "Which models are used?": the config files that list models, most values first
+            listing = []
+            for i in np.flatnonzero(self.config_pool & ~self.repo_summaries):
+                c = self.index.chunks[i]
+                if not is_config_summary(c):
+                    continue
+                n = sum(len(line.split(", ")) for line in c["text"].splitlines()
+                        if any(line.startswith(f"Values of '{key}':") for key in keys))
+                if n:
+                    listing.append((n, i))
+            pinned += [self._hit(i, qv, "config summary") for _, i in sorted(listing, reverse=True)[:2]]
         pool = self.config_pool if config else self.broad_pool
         hits = self._diverse(self._search(qv, k * 3, pool, penalize), max(1, k - len(pinned)))
         return pinned + hits

@@ -208,10 +208,10 @@ search over everything, and routed search. With `gte-modernbert`, top 6:
 | Question set | Plain search over code | Routed |
 |---|---|---|
 | `itsdangerous.jsonl` (18) | 78% found, MRR 0.69 | 94% found, MRR 0.90 |
-| `autodan-lll.jsonl` (16, ingested with `--exclude-dir results --exclude-dir data`) | 94% found, MRR 0.81 | 94% found, MRR 0.91 |
+| `autodan-lll.jsonl` (19, whole repo, including 3 MB of result JSON) | 68% found, MRR 0.62 | 100% found, MRR 0.89 |
 
 The gain is on broad questions; specific ones are unchanged, since their
-top results are the same code search. Part of the broad gain is by design:
+top results are the same code search (with data files ranked lower). Part of the broad gain is by design:
 the repository summary always comes first and counts as a right answer, so
 these numbers say the summary is reached, not that it is good. Read it with
 `cei-analyze <repo folder> --show repo`.
