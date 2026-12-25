@@ -417,8 +417,8 @@ def _repo_card(documents, by_path, meta, folders, folder_purposes, purposes, gra
     lines.append("Languages (files): " + ", ".join(f"{k} {v}" for k, v in langs.most_common(8)))
     if stats:
         biggest = ", ".join(f"{t['ext']} {_size(t['bytes'])}" for t in stats.get("largest_types", [])[:5])
-        lines.append(f"Size: {stats['checkout_files']} files, {_size(stats['checkout_bytes'])} "
-                     f"({stats['checkout_bytes']} bytes) in the checkout, .git excluded"
+        lines.append(f"Size: {stats['checkout_bytes']:,} bytes ({_size(stats['checkout_bytes'])}) in "
+                     f"{stats['checkout_files']} files in the checkout, .git excluded"
                      + (f"; largest file types: {biggest}" if biggest else "")
                      + f". Ingested: {stats['ingested_files']} text files, {stats['ingested_lines']} lines, "
                      f"{_size(stats['ingested_bytes'])}.")

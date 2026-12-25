@@ -250,8 +250,8 @@ class Router:
                 c = self.index.chunks[i]
                 if not is_config_summary(c):
                     continue
-                n = sum(len(line.split(", ")) for line in c["text"].splitlines()
-                        if any(line.startswith(f"Values of '{key}':") for key in keys))
+                n = sum(len(line.split(": ", 1)[-1].split(", ")) for line in c["text"].splitlines()
+                        if any(line.startswith(f"Values of '{key}' ") for key in keys))
                 if n:
                     listing.append((n, i))
             pinned += [self._hit(i, qv, "config summary") for _, i in sorted(listing, reverse=True)[:2]]

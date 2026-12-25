@@ -437,8 +437,8 @@ def test_yaml_card_lists_keys_and_model_names():
     from cei.summarize.structured import describe
     lines = describe("config/models.yaml", "yaml", MODELS_YAML)
     assert lines[0] == "Keys: foundation (model, provider); targets (llava_7b, hf_llama)"
-    assert "Values of 'model': qwen3:8b, llava:7b, meta-llama/Llama-3.2-3B-Instruct" in lines
-    assert "Values of 'provider': ollama, huggingface" in lines
+    assert "Values of 'model' (3 models): qwen3:8b, llava:7b, meta-llama/Llama-3.2-3B-Instruct" in lines
+    assert "Values of 'provider' (2 providers): ollama, huggingface" in lines
 
 
 def test_json_and_jsonl_shapes():
@@ -446,7 +446,7 @@ def test_json_and_jsonl_shapes():
     rows = [{"prompt": "p", "model": "m1", "score": 1}, {"prompt": "q", "model": "m2", "score": 0}]
     lines = describe("r/results.json", "json", json.dumps({"runs": rows, "meta": {"date": "x"}}))
     assert lines[0] == "Keys: runs (list of 2, items with: prompt, model, score); meta (date)"
-    assert "Values of 'model': m1, m2" in lines
+    assert "Values of 'model' (2 models): m1, m2" in lines
     jsonl = "\n".join(json.dumps(r) for r in rows)
     assert describe("r/log.jsonl", "text", jsonl)[0] == "Keys: list of 2 items with keys: prompt, model, score"
     assert is_data_file("r/log.jsonl", "text", 2) and is_data_file("r/big.json", "json", 5000)
@@ -464,9 +464,9 @@ def test_repo_card_has_size_and_configuration():
                            "metadata": {**META, "path": "config/models.yaml", "language": "yaml", "lines": 17}}]
     cards = {(c.level, c.path): c for c in build_cards(docs, CodeGraph(build_graph(docs)), stats=stats())}
     repo = cards[("repo", "__repo__")].text
-    assert "Size: 12 files, 3.0 MB (3145728 bytes) in the checkout, .git excluded; largest file types: " \
+    assert "Size: 3,145,728 bytes (3.0 MB) in 12 files in the checkout, .git excluded; largest file types: " \
            ".json 2.0 MB. Ingested: 8 text files, 900 lines, 20.0 KB." in repo
-    assert "- config/models.yaml: Values of 'model': qwen3:8b, llava:7b" in repo
+    assert "- config/models.yaml: Values of 'model' (3 models): qwen3:8b, llava:7b" in repo
     assert cards[("file", "config/models.yaml")].kind == "config"
     assert cards[("folder", "config")].kind == "data"            # holds no code or docs
 
@@ -526,7 +526,7 @@ def test_inventory_question_pins_the_config_that_lists_models(tmp_path):
     assert inventory_keys("What are the different LLMs used?") [0] == "model"
     assert inventory_keys("Which libraries does it need?")[0] == "package"
     assert describe("requirements.txt", "text", "numpy>=1.2\n# c\ntorch==2.1 ; python_version>'3'\n-e .\n") == \
-        ["Values of 'package': numpy, torch"]
+        ["Values of 'package' (2 packages): numpy, torch"]
 
     repo_dir = write_repo(tmp_path / "o__r")
     with open(repo_dir / "documents.jsonl", "a") as f:

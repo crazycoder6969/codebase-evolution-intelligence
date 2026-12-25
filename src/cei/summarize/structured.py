@@ -38,6 +38,17 @@ def is_structured(path: str, language: str) -> bool:
             or bool(REQUIREMENTS.search(path)))
 
 
+NOUNS = {"model": "models", "models": "models", "model_name": "models", "model_id": "models", "llm": "models",
+         "package": "packages", "dependencies": "packages", "provider": "providers", "backend": "backends",
+         "dataset": "datasets", "datasets": "datasets"}
+
+
+def values_line(key: str, vals: list[str], limit: int = 40) -> str:
+    """"Values of 'model' (3 models): a, b, c" -- the count helps a model list them all."""
+    shown = ", ".join(vals[:limit]) + (f", ... (+{len(vals) - limit})" if len(vals) > limit else "")
+    return f"Values of '{key}' ({len(vals)} {NOUNS.get(key, 'distinct')}): {shown}"
+
+
 def describe_requirements(text: str) -> list[str]:
     packages = []
     for line in text.splitlines():
@@ -46,7 +57,7 @@ def describe_requirements(text: str) -> list[str]:
             name = re.split(r"[\s<>=!~;\[@]", line, maxsplit=1)[0]
             if name and name not in packages:
                 packages.append(name)
-    return [f"Values of 'package': {', '.join(packages[:80])}"] if packages else []
+    return [values_line("package", packages)] if packages else []
 
 
 def _clean(value: str) -> str:
@@ -208,6 +219,5 @@ def describe(path: str, language: str, text: str) -> list[str]:
     if outline:
         lines.append("Keys: " + "; ".join(outline))
     for key, vals in sorted(values.items(), key=lambda kv: (kv[0] not in ("model", "models"), kv[0])):
-        shown = ", ".join(vals[:25]) + (f", ... (+{len(vals) - 25})" if len(vals) > 25 else "")
-        lines.append(f"Values of '{key}': {shown}")
+        lines.append(values_line(key, vals))
     return lines

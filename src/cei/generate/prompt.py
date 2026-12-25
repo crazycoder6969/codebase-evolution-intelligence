@@ -17,6 +17,8 @@ provided, which are excerpts retrieved from that repository.
 
 - Base every statement on the sources. Cite them inline like [1] or [2][3].
 - Refer to code by file path and function or class name.
+- When asked which or how many things there are (models, files, settings, \
+...), list every one the sources mention, not only the first few.
 - If the sources do not contain the answer, say so plainly and mention which \
 sources came closest. Do not guess or use outside knowledge about this code.
 - Be concise. Use short code snippets only when they help."""
