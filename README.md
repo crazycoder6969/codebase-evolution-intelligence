@@ -79,6 +79,7 @@ For each repo this writes `rag_data/<owner>__<repo>/` with:
 | `chunks.jsonl` | one record per chunk (`id`, `text`, `metadata`): the input for embedding |
 | `documents.jsonl` | one record per file, full text |
 | `repo_overview.md` | languages, file tree, README excerpt |
+| `repo_stats.json` | size of the checkout and of what was ingested |
 | `graph.json` | code graph (see below) |
 | `summaries.jsonl` | one summary per file, per folder and for the repo (embedded like chunks) |
 
@@ -181,6 +182,15 @@ chunks first, then the rest of a class or function that was split across
 chunks, its graph neighbours (what it calls or inherits from, and what calls
 it) and the summary of its file. Each source is listed with a GitHub link to
 the exact lines at the ingested commit. `cei-ask --no-routing` turns this off.
+
+Also routed to the summaries: questions about size ("how many bytes?" — the
+repo summary records the checkout size) and about what the project uses
+("which models are used?" — summaries of config files list their keys and
+values such as `model:`). In a chat, a short follow-up like "can you
+estimate it?" keeps the previous question's route and is searched together
+with it. Large JSON/JSONL/CSV files (results, datasets) are ranked lower
+unless the question is about results or data, and text that appears in
+several files (copies) is only used once.
 
 ## Measure retrieval
 

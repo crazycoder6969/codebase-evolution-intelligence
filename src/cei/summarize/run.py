@@ -34,13 +34,16 @@ def analyze_repo(repo_dir: Path, llm: LLM | None = None,
                  progress: Callable[[str], None] | None = None) -> dict:
     documents = read_chunks(repo_dir / "documents.jsonl")
     graph = CodeGraph(write_graph(repo_dir, documents))
+    stats_path = repo_dir / "repo_stats.json"
+    stats = json.loads(stats_path.read_text(encoding="utf-8")) if stats_path.is_file() else None
 
     cache = SummaryCache(repo_dir / "summary_cache.json")
-    summaries, file_notes, folder_notes = llm_summaries(documents, graph, cache, llm, progress=progress)
+    summaries, file_notes, folder_notes = llm_summaries(documents, graph, cache, llm, progress=progress,
+                                                         stats=stats)
     model = llm.name if llm else cache.model
     cache.save(model)
 
-    cards = build_cards(documents, graph, file_notes, folder_notes)
+    cards = build_cards(documents, graph, file_notes, folder_notes, stats)
     records = card_records(cards, documents, summaries, model)
     with open(repo_dir / "summaries.jsonl", "w", encoding="utf-8") as f:
         for r in records:

@@ -36,7 +36,7 @@ from cei.generate.base import LLM, Message, TokenHandler
 from cei.generate.ollama import DEFAULT_MODEL as DEFAULT_LLM, OllamaLLM
 from cei.generate.prompt import SYSTEM_PROMPT, build_messages, context_budget, source_label, source_url
 from cei.ingest.github_to_rag import Settings, parse_github_url, process_repo
-from cei.retrieve.routed import retrieve
+from cei.retrieve.routed import BACK_REFERENCE, follow_up_route, is_follow_up, retrieve
 from cei.retrieve.simple import Hit, SimpleIndex
 
 CHAT_NOTE = """
@@ -67,6 +67,7 @@ class Turn:
     question: str
     answer: str
     sources: list[Hit] = field(default_factory=list)
+    route: str = ""      # "broad" or "specific", as the router chose
 
 
 class ChatSession:
@@ -93,13 +94,24 @@ class ChatSession:
     # ------------------------------------------------------------- retrieval
 
     def retrieve(self, question: str) -> list[Hit]:
-        hits = retrieve(question, self.embedder, self.index, self.k, routed=self.routed)
-        if not self.turns:
-            return hits
-        # Search again with the previous question attached so that short
-        # follow-ups still find the code the conversation is about.
+        previous = self.turns[-1] if self.turns else None
+        route = follow_up_route(question, previous.route if previous else None)
+        self._route = route
+        if previous is None:
+            return retrieve(question, self.embedder, self.index, self.k, routed=self.routed, route=route)
+        both = f"{previous.question}\n{question}"
+        if is_follow_up(question):
+            # "Can you estimate it?" means little on its own: search with the
+            # previous question attached, on the previous question's route.
+            return retrieve(question, self.embedder, self.index, self.k, routed=self.routed,
+                            route=route, query=both)
+        hits = retrieve(question, self.embedder, self.index, self.k, routed=self.routed, route=route)
+        if not BACK_REFERENCE.search(question):
+            return hits          # a new, self-contained question: the old topic would only add noise
+        # It may refer back ("why does it fail there?"): also search with the
+        # previous question attached, and keep the best of both.
         follow = retrieve(question, self.embedder, self.index, self.k, routed=self.routed,
-                          query=f"{self.turns[-1].question}\n{question}")
+                          route=route, query=both)
         best: dict[str, Hit] = {}
         for hit in hits + follow:
             cid = hit.chunk["id"]
@@ -150,7 +162,7 @@ class ChatSession:
             return Answer(f"Nothing is indexed for {self.repo}. Open the chat again to ingest it.", [])
         messages, used = self.build(question, hits)
         text = self.llm.chat(messages, on_token=on_token)
-        self.turns.append(Turn(question, text, used))
+        self.turns.append(Turn(question, text, used, getattr(self, "_route", "")))
         return Answer(text, used)
 
     def transcript(self) -> str:

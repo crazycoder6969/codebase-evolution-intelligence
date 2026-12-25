@@ -15,6 +15,7 @@ For each repo URL it:
        output/<owner>__<repo>/documents.jsonl  one record per file (full text)
        output/<owner>__<repo>/chunks.jsonl     one record per chunk (embed these)
        output/<owner>__<repo>/repo_overview.md file tree + README, also added as a chunk
+       output/<owner>__<repo>/repo_stats.json  size of the checkout and of what was ingested
        output/<owner>__<repo>/graph.json       code graph (see cei-analyze)
        output/<owner>__<repo>/summaries.jsonl  file/folder/repo summaries (embedded too)
        output/manifest.json                    summary of every repo processed
@@ -423,6 +424,41 @@ def iter_files(root: Path, s: Settings):
             yield p
 
 
+def repo_stats(clone_dir: Path, repo_out: Path) -> dict:
+    """Size of the checkout (all files, .git excluded) and of what was ingested,
+    so "how big is this repo?" can be answered from the repo summary."""
+    total_files = total_bytes = 0
+    by_ext: dict[str, list[int]] = {}
+    for dirpath, dirnames, filenames in os.walk(clone_dir):
+        dirnames[:] = [d for d in dirnames if d != ".git"]
+        for name in filenames:
+            p = Path(dirpath) / name
+            if p.is_symlink():
+                continue
+            try:
+                size = p.stat().st_size
+            except OSError:
+                continue
+            total_files += 1
+            total_bytes += size
+            ext = p.suffix.lower() or "(none)"
+            by_ext.setdefault(ext, [0, 0])
+            by_ext[ext][0] += 1
+            by_ext[ext][1] += size
+    ingested_files = ingested_bytes = ingested_lines = 0
+    with open(repo_out / "documents.jsonl", encoding="utf-8") as f:
+        for line in f:
+            d = json.loads(line)
+            ingested_files += 1
+            ingested_bytes += len(d["text"].encode("utf-8"))
+            ingested_lines += d["metadata"].get("lines", 0)
+    top = sorted(by_ext.items(), key=lambda kv: -kv[1][1])[:8]
+    return {"checkout_files": total_files, "checkout_bytes": total_bytes,
+            "ingested_files": ingested_files, "ingested_bytes": ingested_bytes,
+            "ingested_lines": ingested_lines,
+            "largest_types": [{"ext": e, "files": n, "bytes": b} for e, (n, b) in top]}
+
+
 def analyze(repo_out: Path) -> dict | None:
     """Code graph + file/folder/repo summary cards (no LLM; see cei-analyze).
     A failure here must not lose the ingested chunks, so it only warns."""
@@ -526,6 +562,8 @@ def process_repo(url: str, out_root: Path, s: Settings) -> dict:
             n_chunks += 1
 
         print(f"    {len(file_paths)} files -> {n_chunks} chunks  ({repo_out})")
+        stats = repo_stats(clone_dir, repo_out)
+        (repo_out / "repo_stats.json").write_text(json.dumps(stats, indent=1), encoding="utf-8")
         analysis = analyze(repo_out)
         return {**base_meta, "status": "ok", "files": len(file_paths), "chunks": n_chunks,
                 "languages": lang_counts, "output_dir": str(repo_out), "analysis": analysis}

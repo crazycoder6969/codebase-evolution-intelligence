@@ -9,6 +9,16 @@ specific  "where is the signature checked?", "what does load_config do?"
              they call, inherit from, or are called by), and the summaries of
              their files
 
+Questions about size ("how many files/lines/bytes?") and about what the
+project uses ("which models are used?") also go the broad way: the repo
+summary lists sizes and the values in config files. Short follow-ups such as
+"can you estimate it?" keep the route of the question they follow (see
+follow_up_route).
+
+Both routes rank data files (large JSON, JSONL, CSV: experiment results,
+datasets) lower unless the question asks about results or data, and drop
+chunks whose text repeats one already taken (copied files).
+
 Questions are classified with simple rules (classify()); anything not
 clearly broad is treated as specific, which is the old behaviour. Repos
 analysed before summaries existed still work: the router falls back to
@@ -17,6 +27,7 @@ plain similarity search when there is nothing better.
 
 from __future__ import annotations
 
+import hashlib
 import re
 
 import numpy as np
@@ -24,6 +35,7 @@ import numpy as np
 from cei.embed.base import Embedder
 from cei.graph.build import CodeGraph
 from cei.summarize.cards import CODE_LANGUAGES
+from cei.summarize.structured import is_data_file
 from cei.retrieve.simple import Hit, SimpleIndex
 
 _WHOLE = (r"(repo|repository|project|codebase|code ?base|library|package|tool|app|application|"
@@ -36,6 +48,10 @@ BROAD = re.compile(
     r"main (components?|parts?|modules?|pieces|features|ideas?|concepts?)|"
     r"key (components?|parts?|modules?|features|concepts?)|"
     r"where (do|should|can) i (start|begin)|"
+    # size of the whole thing
+    r"how (many|much) (files|lines|bytes|code|folders|modules|classes|functions|kb|mb|space|disk)|"
+    r"how (big|large|long) is|(file|disk|total|repo|repository|project|codebase) size|size of (this|the|it)|"
+    r"lines of code|"
     # questions that name the whole repository
     rf"(purpose|goal|summary|structure) of (this|the)( whole| entire)? {_WHOLE}|"
     rf"summar(ise|ize) (this|the)( whole| entire)? {_WHOLE}|"
@@ -57,10 +73,47 @@ NOT_CODE = {"GitHub", "GitLab", "JavaScript", "TypeScript", "PyTorch", "NumPy", 
             "YouTube", "LinkedIn", "PostgreSQL", "MySQL", "MongoDB", "macOS", "iOS", "DeepWiki"}
 
 
+# "Which models / libraries / datasets are used?": answered by config files
+# and the repo summary rather than by any one piece of code.
+INVENTORY = re.compile(
+    r"\b(which|what)( are| is| kinds? of| types? of)?( the)?( different| main| all)? "
+    r"(models?|llms?|language models|libraries|dependencies|packages|frameworks|languages|datasets|"
+    r"tools|apis|providers|backends|services|config(uration)?s?|settings)\b",
+    re.IGNORECASE)
+# Questions that are about results or data: data files are not ranked down for these.
+ABOUT_DATA = re.compile(
+    r"\b(results?|data|dataset|json|jsonl|csv|scores?|asr|metrics?|accuracy|numbers?|logs?|outputs?|"
+    r"success rate|benchmark|table|statistics|stats)\b", re.IGNORECASE)
+# Words that point back at the previous question.
+BACK_REFERENCE = re.compile(
+    r"^(and|but|so|also|then|why|how come|what about|how about|can you|could you|would you|please)\b|"
+    r"\b(it|its|that|this|those|these|them|they|there|one|ones|though|else|again|more)\b",
+    re.IGNORECASE)
+
+
+def _code_hints(question: str) -> list[str]:
+    return [m.group(0) for m in CODE_HINT.finditer(question) if m.group(0) not in NOT_CODE]
+
+
 def classify(question: str) -> str:
     """'broad' for questions about the repository as a whole, else 'specific'."""
-    hints = [m.group(0) for m in CODE_HINT.finditer(question) if m.group(0) not in NOT_CODE]
-    return "broad" if BROAD.search(question) and not hints else "specific"
+    if _code_hints(question):
+        return "specific"
+    return "broad" if BROAD.search(question) or INVENTORY.search(question) else "specific"
+
+
+def is_follow_up(question: str) -> bool:
+    """A short question that leans on the previous one ("can you estimate it?")."""
+    words = re.findall(r"[\w']+", question)
+    return len(words) <= 8 and not _code_hints(question) and bool(BACK_REFERENCE.search(question))
+
+
+def follow_up_route(question: str, previous_route: str | None) -> str:
+    """The route for a chat question: a short follow-up keeps the previous
+    question's route, anything else is classified on its own."""
+    if previous_route and is_follow_up(question) and not BROAD.search(question):
+        return previous_route
+    return classify(question)
 
 
 def _meta(chunk: dict) -> dict:
@@ -86,18 +139,26 @@ def in_broad_pool(c: dict) -> bool:
         return False
     if is_summary(c):
         if m.get("level") == "folder":
-            return True
+            return m.get("file_kind") != "data"
         if m.get("level") == "file":
             return m.get("source_language") in CODE_LANGUAGES + DOC_LANGUAGES
         return False                       # the repo summary is pinned separately
     return m.get("language") in DOC_LANGUAGES or m.get("path") == "__overview__"
 
 
+def is_config_summary(c: dict) -> bool:
+    m = _meta(c)
+    return is_summary(c) and m.get("level") == "file" and m.get("file_kind") == "config" \
+        and not NOT_OVERVIEW.search(m.get("path", ""))
+
+
 class Router:
     def __init__(self, index: SimpleIndex, embedder: Embedder, graphs: dict[str, CodeGraph] | None = None,
                  neighbours: int = 2, file_summaries: int = 2, per_file: int = 2,
-                 min_relative_score: float = 0.6):
+                 min_relative_score: float = 0.6, data_penalty: float = 0.1):
         self.index = index
+        # subtracted from the similarity of data-file chunks (results, datasets)
+        self.data_penalty = data_penalty
         self.embedder = embedder
         self.neighbours = neighbours
         # extras scoring below this share of the best hit's score are left out
@@ -124,31 +185,47 @@ class Router:
                 if symbol and symbol not in ("module-level", "repo overview"):
                     self.parts.setdefault((m["repo"], m["path"], symbol), []).append(i)
 
+        # file length per path, to tell big JSON data files from small config files
+        lengths: dict[tuple[str, str], int] = {}
+        for (repo, path), spans in self.spans.items():
+            lengths[(repo, path)] = max(end for _, end, _ in spans)
+        self.is_data = np.array([
+            (not is_summary(c) and is_data_file(_meta(c).get("path", ""), _meta(c).get("language", ""),
+                                                lengths.get((_meta(c).get("repo"), _meta(c).get("path")), 0)))
+            or (is_summary(c) and _meta(c).get("file_kind") == "data")
+            for c in index.chunks], dtype=bool)
+        # chunks with the same text (copied files) are only taken once
+        self.body_hash = [hashlib.sha1(c["text"].split("\n\n", 1)[-1].encode()).hexdigest()
+                          for c in index.chunks]
         self.code = index.mask("code", lambda c: not is_summary(c))
         self.summaries = index.mask("summary", is_summary)
         self.repo_summaries = index.mask("repo-summary", lambda c: _meta(c).get("level") == "repo")
         self.broad_pool = index.mask("broad-pool", in_broad_pool)
+        self.config_pool = self.broad_pool | index.mask("config-summary", is_config_summary)
 
     # ------------------------------------------------------------------ public
 
-    def retrieve(self, question: str, k: int = 6, query: str | None = None) -> list[Hit]:
+    def retrieve(self, question: str, k: int = 6, query: str | None = None,
+                 route: str | None = None) -> list[Hit]:
         """`query` is what gets embedded (e.g. the question plus the previous
-        one in a chat); `question` alone decides the route."""
+        one in a chat); `question` decides the route unless `route` is given."""
         if not self.index.chunks:
             return []
         qv = self.embedder.embed_query(query or question)
-        if classify(question) == "broad" and self.summaries.any():
-            return self.broad(qv, k)
-        return self.specific(qv, k)
+        penalize = not ABOUT_DATA.search(question)
+        if (route or classify(question)) == "broad" and self.summaries.any():
+            return self.broad(qv, k, config=bool(INVENTORY.search(question)), penalize=penalize)
+        return self.specific(qv, k, penalize=penalize)
 
-    def broad(self, qv: np.ndarray, k: int) -> list[Hit]:
+    def broad(self, qv: np.ndarray, k: int, config: bool = False, penalize: bool = True) -> list[Hit]:
         pinned = [self._hit(i, qv, "repo summary") for i in np.flatnonzero(self.repo_summaries)]
         pinned = sorted(pinned, key=lambda h: -h.score)[:2]
-        hits = self._diverse(self.index.search(qv, k * 3, only=self.broad_pool), max(1, k - len(pinned)))
+        pool = self.config_pool if config else self.broad_pool
+        hits = self._diverse(self._search(qv, k * 3, pool, penalize), max(1, k - len(pinned)))
         return pinned + hits
 
-    def specific(self, qv: np.ndarray, k: int) -> list[Hit]:
-        hits = self.index.search(qv, k, only=self.code)
+    def specific(self, qv: np.ndarray, k: int, penalize: bool = True) -> list[Hit]:
+        hits = self._search(qv, k, self.code, penalize)
         if not hits:
             return []
         seen = {h.chunk["id"] for h in hits}
@@ -187,6 +264,25 @@ class Router:
         return hits + extras
 
     # ------------------------------------------------------------------ helpers
+
+    def _search(self, qv: np.ndarray, k: int, only: np.ndarray, penalize: bool = True) -> list[Hit]:
+        """Top k within `only`, data files ranked down, repeated text skipped.
+        Hits keep their real similarity as score."""
+        if not only.any():
+            return []
+        scores = self.index.vectors @ qv
+        ranked = scores - self.data_penalty * self.is_data if penalize else scores
+        ranked = np.where(only, ranked, -np.inf)
+        out: list[Hit] = []
+        seen: set[str] = set()
+        for i in np.argsort(-ranked):
+            if not np.isfinite(ranked[i]) or len(out) == k:
+                break
+            if self.body_hash[i] in seen:
+                continue
+            seen.add(self.body_hash[i])
+            out.append(Hit(float(scores[i]), self.index.chunks[i]))
+        return out
 
     def _hit(self, pos: int, qv: np.ndarray, note: str = "") -> Hit:
         return Hit(float(self.index.vectors[pos] @ qv), self.index.chunks[pos], note)
@@ -235,7 +331,7 @@ class Router:
 
 
 def retrieve(question: str, embedder: Embedder, index: SimpleIndex, k: int = 6,
-             query: str | None = None, routed: bool = True) -> list[Hit]:
+             query: str | None = None, routed: bool = True, route: str | None = None) -> list[Hit]:
     """Routed retrieval (the default), or plain top-k similarity with routed=False.
     The Router is built once per index and kept on it."""
     if not routed:
@@ -245,4 +341,4 @@ def retrieve(question: str, embedder: Embedder, index: SimpleIndex, k: int = 6,
     if router is None or router.embedder is not embedder:
         router = Router(index, embedder)
         index._router = router
-    return router.retrieve(question, k, query=query)
+    return router.retrieve(question, k, query=query, route=route)

@@ -219,7 +219,7 @@ def test_cards(graph):
     repo = cards[("repo", "__repo__")].text
     assert "Description: Build and render widget trees." in repo
     assert "README: Widgets - Widgets builds and renders widget trees." in repo
-    assert "src/widgets/: Widget toolkit." in repo
+    assert "src/widgets/ — Widget toolkit." in repo
     assert "widgets -> widgets.cli:main" in repo
     assert "docs/design.rst - Overview: Widgets are drawn by paint" in repo
 
@@ -409,3 +409,112 @@ def test_rest_of_a_split_class_is_added():
 def test_setext_markdown_headings():
     text = "My Tool\n=======\n\nDoes things well.\n\nUsage\n-----\n\nRun it.\n\nSome text\n\n---\n\nMore.\n"
     assert doc_outline(text)[:2] == [(1, "My Tool", "Does things well."), (2, "Usage", "Run it. Some text More.")]
+
+
+# ---------------------------------------------------------------------------
+# Config and data files, sizes, follow-ups
+# ---------------------------------------------------------------------------
+
+MODELS_YAML = """foundation:
+  model: "qwen3:8b"
+  provider: "ollama"
+
+targets:
+  llava_7b:
+      provider: "ollama"
+      model: "llava:7b"   # vision
+  hf_llama:
+    provider: "huggingface"
+    model: "meta-llama/Llama-3.2-3B-Instruct"
+    notes: |
+      model: not-a-real-value
+    modalities:
+      input: [text, image]
+"""
+
+
+def test_yaml_card_lists_keys_and_model_names():
+    from cei.summarize.structured import describe
+    lines = describe("config/models.yaml", "yaml", MODELS_YAML)
+    assert lines[0] == "Keys: foundation (model, provider); targets (llava_7b, hf_llama)"
+    assert "Values of 'model': qwen3:8b, llava:7b, meta-llama/Llama-3.2-3B-Instruct" in lines
+    assert "Values of 'provider': ollama, huggingface" in lines
+
+
+def test_json_and_jsonl_shapes():
+    from cei.summarize.structured import describe, is_data_file
+    rows = [{"prompt": "p", "model": "m1", "score": 1}, {"prompt": "q", "model": "m2", "score": 0}]
+    lines = describe("r/results.json", "json", json.dumps({"runs": rows, "meta": {"date": "x"}}))
+    assert lines[0] == "Keys: runs (list of 2, items with: prompt, model, score); meta (date)"
+    assert "Values of 'model': m1, m2" in lines
+    jsonl = "\n".join(json.dumps(r) for r in rows)
+    assert describe("r/log.jsonl", "text", jsonl)[0] == "Keys: list of 2 items with keys: prompt, model, score"
+    assert is_data_file("r/log.jsonl", "text", 2) and is_data_file("r/big.json", "json", 5000)
+    assert not is_data_file("config.json", "json", 40)
+
+
+def stats():
+    return {"checkout_files": 12, "checkout_bytes": 3 * 1024 * 1024, "ingested_files": 8,
+            "ingested_bytes": 20480, "ingested_lines": 900,
+            "largest_types": [{"ext": ".json", "files": 3, "bytes": 2 * 1024 * 1024}]}
+
+
+def test_repo_card_has_size_and_configuration():
+    docs = documents() + [{"id": "o/r:config/models.yaml", "text": MODELS_YAML,
+                           "metadata": {**META, "path": "config/models.yaml", "language": "yaml", "lines": 17}}]
+    cards = {(c.level, c.path): c for c in build_cards(docs, CodeGraph(build_graph(docs)), stats=stats())}
+    repo = cards[("repo", "__repo__")].text
+    assert "Size: 12 files, 3.0 MB (3145728 bytes) in the checkout, .git excluded; largest file types: " \
+           ".json 2.0 MB. Ingested: 8 text files, 900 lines, 20.0 KB." in repo
+    assert "- config/models.yaml: Values of 'model': qwen3:8b, llava:7b" in repo
+    assert cards[("file", "config/models.yaml")].kind == "config"
+    assert cards[("folder", "config")].kind == "data"            # holds no code or docs
+
+
+@pytest.mark.parametrize("question, route", [
+    ("How many bytes in this repo?", "broad"),
+    ("How big is the project?", "broad"),
+    ("What are the different LLMs used in this agentic AI project?", "broad"),
+    ("Which models are configured as targets?", "broad"),
+    ("Which models does `load_model` accept?", "specific"),
+])
+def test_classify_size_and_inventory(question, route):
+    assert classify(question) == route
+
+
+def test_follow_up_keeps_route():
+    from cei.retrieve.routed import follow_up_route, is_follow_up
+    assert is_follow_up("Can you estimate it though?")
+    assert follow_up_route("Can you estimate it though?", "broad") == "broad"
+    assert follow_up_route("Which file is it in?", "specific") == "specific"
+    assert not is_follow_up("How does the scorer decide the jailbreak score of a response?")
+    assert follow_up_route("What is this repository for?", "specific") == "broad"
+
+
+def test_data_files_ranked_down_and_copies_skipped():
+    emb = FakeEmbedder()
+    texts = ["model model model", "model model model", "model here", "unrelated words"]
+    paths = ["results/a.json", "results/copy.json", "src/model.py", "src/other.py"]
+    langs = ["json", "json", "python", "python"]
+    chunks = [{"id": f"c{i}", "text": f"Repository: o/r\nFile: {p}\n\n{t}",
+               "metadata": {**META, "path": p, "language": lang, "start_line": 1,
+                            "end_line": 900 if lang == "json" else 20, "symbol": None}}
+              for i, (t, p, lang) in enumerate(zip(texts, paths, langs))]
+    index = SimpleIndex(chunks, emb.embed_documents([c["text"] for c in chunks]))
+    router = Router(index, emb, graphs={}, data_penalty=0.5)
+    ids = [h.chunk["id"] for h in router.retrieve("model", k=3)]
+    assert ids[0] == "c2"                      # the code file beats the data file
+    assert ids.count("c0") + ids.count("c1") == 1   # the copied data chunk appears once
+    # a question about results does not rank data down
+    assert router.retrieve("model results", k=1)[0].chunk["id"] in ("c0", "c1")
+
+
+def test_chat_follow_up_stays_on_the_repo_summary(repo):
+    from cei.chat.session import ChatSession
+    from tests.test_chat import ScriptedLLM
+    session = ChatSession("o/r", FakeEmbedder(), SimpleIndex.load(repo, "fake"), ScriptedLLM("Fine [1]."), k=3)
+    session.ask("How many bytes in this repo?")
+    session.ask("Can you estimate it though?")
+    first, second = session.turns
+    assert first.route == second.route == "broad"
+    assert second.sources[0].chunk["id"] == "o/r:summary:repo:__repo__"

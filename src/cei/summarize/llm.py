@@ -96,7 +96,7 @@ def _first_sentence(text: str, limit: int = 200) -> str:
 
 def llm_summaries(documents: list[dict], graph: CodeGraph | None, cache: SummaryCache,
                   llm: LLM | None = None, max_code_chars: int = 6000,
-                  progress: Callable[[str], None] | None = None
+                  progress: Callable[[str], None] | None = None, stats: dict | None = None
                   ) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
     """Returns (summaries by "level:path", file notes, folder notes).
 
@@ -135,7 +135,8 @@ def llm_summaries(documents: list[dict], graph: CodeGraph | None, cache: Summary
     # 3. the repository, from a card that lists the folder summaries
     if progress and llm:
         progress("Summarizing the repository")
-    repo_card = next(c for c in build_cards(documents, graph, file_notes, folder_notes) if c.level == "repo")
+    repo_card = next(c for c in build_cards(documents, graph, file_notes, folder_notes, stats)
+                     if c.level == "repo")
     text = cache.summary(REPO_PROMPT.format(repo=repo, card=repo_card.text), llm, model)
     if text:
         out["repo:__repo__"] = text
