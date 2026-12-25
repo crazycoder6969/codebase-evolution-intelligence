@@ -28,12 +28,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+from cei.codemap.build import build_codemap, is_codemap_request, load_sources, save as save_codemap, to_html, to_text
 from cei.embed.base import Embedder
 from cei.embed.models import DEFAULT_MODEL as DEFAULT_EMBED_MODEL, get_embedder
 from cei.embed.run import embed_repo
 from cei.generate.ask import Answer
 from cei.generate.base import LLM, Message, TokenHandler
 from cei.generate.ollama import DEFAULT_MODEL as DEFAULT_LLM, OllamaLLM
+from cei.graph.build import GRAPH_VERSION, CodeGraph
 from cei.generate.prompt import SYSTEM_PROMPT, build_messages, context_budget, source_label, source_url
 from cei.ingest.github_to_rag import Settings, parse_github_url, process_repo
 from cei.retrieve.routed import BACK_REFERENCE, follow_up_route, is_follow_up, retrieve
@@ -75,7 +77,8 @@ class ChatSession:
 
     def __init__(self, repo: str, embedder: Embedder, index: SimpleIndex, llm: LLM,
                  k: int = 6, num_ctx: int = 8192, history_turns: int = 4,
-                 history_share: float = 0.3, answer_chars_kept: int = 1500, routed: bool = True):
+                 history_share: float = 0.3, answer_chars_kept: int = 1500, routed: bool = True,
+                 repo_dir: Path | None = None):
         self.repo = repo
         self.embedder = embedder
         self.index = index
@@ -88,6 +91,7 @@ class ChatSession:
         self.history_share = history_share
         self.answer_chars_kept = answer_chars_kept
         self.routed = routed
+        self.repo_dir = repo_dir or index.repo_dirs.get(repo)
         self.turns: list[Turn] = []
         self.started_at = datetime.now()
 
@@ -158,6 +162,8 @@ class ChatSession:
 
     def ask(self, question: str, on_token: TokenHandler | None = None) -> Answer:
         question = question.strip()
+        if is_codemap_request(question):
+            return self.codemap(question, on_token)
         hits = self.retrieve(question)
         if not hits:
             return Answer(f"Nothing is indexed for {self.repo}. Open the chat again to ingest it.", [])
@@ -165,6 +171,31 @@ class ChatSession:
         text = self.llm.chat(messages, on_token=on_token)
         self.turns.append(Turn(question, text, used, getattr(self, "_route", "")))
         return Answer(text, used)
+
+    def codemap(self, question: str, on_token: TokenHandler | None = None) -> Answer:
+        """Map one flow through the code (cei.codemap) instead of answering from
+        retrieved chunks: the steps come from the code graph, and the model
+        explains each step from its code."""
+        graph = CodeGraph.load(self.repo_dir) if self.repo_dir else None
+        if graph is None:
+            return Answer(f"There is no code graph for {self.repo}, so I can't map its code. "
+                          "Open the chat again to rebuild it.", [])
+
+        def hits():
+            return retrieve(question, self.embedder, self.index, self.k, routed=self.routed, route="specific")
+        try:
+            cm = build_codemap(graph, question, hits)
+        except ValueError as e:
+            return Answer(str(e), [])
+        if on_token:
+            on_token(f"Mapping {len(cm.steps)} steps from {cm.start.split('::', 1)[-1]}; "
+                     "explaining each step ...\n\n")
+        from cei.codemap.explain import explain
+        explain(cm, load_sources(self.repo_dir), self.llm, on_token=on_token)
+        files = list(save_codemap(cm, self.repo_dir / "codemaps"))
+        text = to_text(cm) + f"\n\nSaved {files[0]} (Mermaid diagram) and {files[1]} (open in a browser)."
+        self.turns.append(Turn(question, to_text(cm), [], "specific"))
+        return Answer(text, [], html=to_html(cm, standalone=False), files=files)
 
     def transcript(self) -> str:
         lines = [f"# Chat about {self.repo}", "",
@@ -243,8 +274,8 @@ class RepoChat:
                 result = process_repo(repo_url, self.data_dir, settings)
             if result.get("status") != "ok":
                 raise RuntimeError(result.get("error") or f"Could not ingest {repo}")
-        elif not (repo_dir / "summaries.jsonl").is_file() and (repo_dir / "documents.jsonl").is_file():
-            # Ingested before summaries existed: add the graph and summary cards now.
+        elif (repo_dir / "documents.jsonl").is_file() and not self._analysis_current(repo_dir):
+            # Ingested before summaries existed, or with an older code graph: rebuild them.
             progress(f"Building the code graph and summaries for {repo} ...")
             from cei.summarize.run import analyze_repo
             analyze_repo(repo_dir)
@@ -259,6 +290,12 @@ class RepoChat:
         progress(f"{repo} is ready: {stats['chunks']} chunks "
                  f"({stats['embedded']} embedded now, {stats['reused']} reused)")
         return repo
+
+    @staticmethod
+    def _analysis_current(repo_dir: Path) -> bool:
+        graph = CodeGraph.load(repo_dir)
+        return ((repo_dir / "summaries.jsonl").is_file() and graph is not None
+                and graph.data.get("version") == GRAPH_VERSION)
 
     def open(self, repo_url: str, progress: Progress = print, reingest: bool = False) -> ChatSession:
         repo = self.prepare(repo_url, progress, reingest)

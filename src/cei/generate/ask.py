@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from cei.embed.base import Embedder
@@ -37,6 +37,8 @@ from cei.retrieve.simple import Hit, SimpleIndex
 class Answer:
     text: str
     sources: list[Hit]   # in citation order: sources[0] is [1]
+    html: str = ""       # a richer rendering for the notebook (codemaps), if any
+    files: list = field(default_factory=list)   # files written for this answer (codemaps)
 
 
 def answer_question(question: str, embedder: Embedder, index: SimpleIndex, llm: LLM,

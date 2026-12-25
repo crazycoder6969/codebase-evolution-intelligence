@@ -11,6 +11,7 @@ src/cei/
 ├── embed/      chunks -> vectors (local models)          implemented
 ├── graph/      code graph from ast: imports, calls, ...   implemented
 ├── summarize/  file / folder / repo summaries            implemented
+├── codemap/    one flow through the code, with a diagram  implemented
 ├── retrieve/   question -> relevant chunks (routed)      implemented
 ├── eval/       retrieval test questions + metrics        implemented
 ├── generate/   question + chunks -> answer (local LLM)   implemented
@@ -109,8 +110,12 @@ At the end of `cei-ingest`, each repo is analysed without any LLM:
 - **Code graph** (`graph.json`, built with Python's `ast`): modules, classes
   and functions with their lines, signatures and docstrings; which modules
   import which (relative imports resolved), which classes inherit from
-  which, and an approximate list of which functions call which; entry points
-  (`if __name__ == "__main__"` and `[project.scripts]`).
+  which, and which functions call which, in order and with the line of each
+  call; entry points (`if __name__ == "__main__"` and `[project.scripts]`)
+  and the function each one starts. Calls are resolved through simple type
+  tracking: `x = Foo()`, `self.foo = Foo()` in any method, `def f(x: Foo)`,
+  `x = make()` where `make() -> Foo`, `super()`, and inherited methods. Calls
+  through dicts, callbacks or objects chosen at run time are not seen.
 - **Summary cards** (`summaries.jsonl`): one per file (purpose from its
   docstring or first heading, what it defines, what it uses, what uses it),
   one per folder (its files and what they are for, which folders it depends
@@ -279,6 +284,39 @@ chat_ui(chat, repo_url="https://github.com/psf/requests")
 notebook cell if the window does not display. The window needs ipywidgets
 (`pip install -e ".[notebook]"`; preinstalled on Kaggle and Colab).
 
+## Codemaps (one flow through the code)
+
+A codemap follows one flow: it starts at a function and lists the calls it
+makes in the order they appear, then the calls those make, as numbered
+steps with links to the code, a diagram, and a sentence per step from the
+local LLM (or the docstrings, without one). In a chat, ask for it:
+
+```
+Can you make a codemap about the repository?     # starts at the main entry point
+Make a codemap of how an attack is scored        # starts at the best-matching code
+codemap of Orchestrator.run                      # starts where you say (also `name`, name(), file.py)
+```
+
+The notebook window shows the diagram and steps inline; the terminal chat
+prints the steps. Both save `<repo folder>/codemaps/<start>.md` (Mermaid
+diagram, which GitHub renders) and `<start>.html` (opens in any browser).
+From the command line:
+
+```bash
+cei-codemap -d rag_data --repo SciMathist/AutoDAN-LLL                       # main entry point
+cei-codemap -d rag_data --repo SciMathist/AutoDAN-LLL "how is an attack scored"
+cei-codemap -d rag_data --repo SciMathist/AutoDAN-LLL --from Summarizer --llm qwen2.5-coder:7b
+```
+
+Where it starts: a name in the request if there is one (a plain English
+word like "attack" is not taken as a name); for the whole repository, the
+entry point that reaches the most code (project scripts before deployment,
+test and example scripts); otherwise the retrieved code that matches best,
+preferring functions that drive a larger flow. Each function appears once
+(a later call to it says "also calls step N"); constructors are shown but not
+expanded; classes without methods (dataclasses) are left out. `--depth` and
+`--steps` (default 4 and 32) bound the walk. Python only for now.
+
 ## Tests
 
 ```bash
@@ -288,6 +326,6 @@ pytest
 ## Roadmap
 
 1. **Basic RAG:** ~~embed chunks~~, ~~answer with a local LLM~~, ~~chat memory~~, ~~evaluation set~~ (done); next: keyword search and reranking.
-2. **Repo understanding:** ~~code graph~~, ~~file/folder/repo summaries~~, ~~routing~~ (done); next: a codemap (a guided tour of a flow, with diagrams) and a generated wiki.
+2. **Repo understanding:** ~~code graph~~, ~~file/folder/repo summaries~~, ~~routing~~ (done); ~~codemaps~~ (done); next: a generated wiki.
 3. **Git history:** commits, diffs, authors and dates per file and function (the temporal part).
 4. **Agents:** an LLM that picks between vector search, graph queries and history lookups.

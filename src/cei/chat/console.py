@@ -7,6 +7,7 @@
 
 Within a chat, anything else you type is a question. The chat remembers the
 earlier questions and answers, so follow-ups work.
+Ask for a codemap ("codemap of how X works") for one flow through the code.
 
 Usage:
   cei-chat                                    # then type: start chat
@@ -34,7 +35,10 @@ HELP = """Commands:
   end chat           close the chat and save its transcript
   help               show this list
   quit               leave
-Inside a chat, type your questions. Earlier questions and answers are remembered."""
+Inside a chat, type your questions. Earlier questions and answers are remembered.
+Ask for a codemap ("make a codemap of the repository", "codemap of how an
+attack is scored", "codemap of Orchestrator.run") to get one flow through the
+code, step by step, with a diagram saved as .md and .html."""
 
 
 def run_console(chat: RepoChat, repo_url: str | None = None,
@@ -114,6 +118,8 @@ def run_console(chat: RepoChat, repo_url: str | None = None,
             out("\n(stopped)")
             continue
         out("")
+        if answer.html:          # a codemap: the streamed text was the explanation; show the map
+            out("\n" + answer.text)
         if answer.sources:
             out("\nSources:")
             for i, hit in enumerate(answer.sources, 1):

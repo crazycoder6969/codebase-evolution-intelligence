@@ -173,7 +173,8 @@ def test_graph_inherits_and_calls(graph):
 
 def test_graph_entry_points_and_queries(graph):
     eps = graph.data["entry_points"]
-    assert {"path": "src/widgets/cli.py", "kind": "__main__"} in eps
+    main = next(e for e in eps if e["kind"] == "__main__")
+    assert main["path"] == "src/widgets/cli.py" and main["node"] == "src/widgets/cli.py::main"
     script = next(e for e in eps if e["kind"] == "script")
     assert script["name"] == "widgets" and script["node"] == "src/widgets/cli.py::main"
     assert graph.imported_by("src/widgets/core.py") == ["src/widgets/__init__.py", "src/widgets/button.py"]

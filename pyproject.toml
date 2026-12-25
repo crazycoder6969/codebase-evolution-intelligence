@@ -38,6 +38,7 @@ cei-web = "cei.web.app:main"
 cei-chat = "cei.chat.console:main"
 cei-analyze = "cei.summarize.run:main"
 cei-eval = "cei.eval.run:main"
+cei-codemap = "cei.codemap.run:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

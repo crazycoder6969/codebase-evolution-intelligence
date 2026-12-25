@@ -152,7 +152,12 @@ class ChatWindow:
 
         try:
             answer = self.session.ask(question, on_token=on_token)
-            reply.value = _bubble(answer.text, BOT_STYLE, _sources_html(answer.sources))
+            if answer.html:      # a codemap: diagram and steps
+                saved = "".join(f"<div style='font-size:0.85em;color:#555'>Saved {html.escape(str(f))}</div>"
+                                for f in answer.files)
+                reply.value = BUBBLE.format(style=BOT_STYLE + "white-space:normal;", body=answer.html + saved)
+            else:
+                reply.value = _bubble(answer.text, BOT_STYLE, _sources_html(answer.sources))
         except Exception as e:  # Ollama not running, model missing, ...
             reply.value = _bubble(f"{e}", ERROR_STYLE)
         finally:
