@@ -3,6 +3,10 @@
 broad     "what is this repo for?", "how is it organised?", "where do I start?"
           -> the repository summary first, then folder and file summaries and
              documentation (README sections, docs/*.md)
+flow      "how does scoring work end to end?", "what happens when an attack
+          succeeds?", "which parts use the strategy library?"
+          -> a path through the code graph (see cei.retrieve.flow): an outline
+             of the calls, then the code of the steps that match best
 specific  "where is the signature checked?", "what does load_config do?"
           -> code chunks, then: the rest of a class or function that was split
              over several chunks, the graph neighbours of the best hits (what
@@ -117,10 +121,16 @@ def _code_hints(question: str) -> list[str]:
 
 
 def classify(question: str) -> str:
-    """'broad' for questions about the repository as a whole, else 'specific'."""
-    if _code_hints(question):
-        return "specific"
-    return "broad" if BROAD.search(question) or INVENTORY.search(question) else "specific"
+    """'broad' for questions about the repository as a whole, 'flow' for how
+    parts of the code connect (end to end, what happens after, who uses it),
+    else 'specific'."""
+    from cei.retrieve.flow import flow_direction
+    hinted = bool(_code_hints(question))
+    if not hinted and (BROAD.search(question) or INVENTORY.search(question)):
+        return "broad"
+    if flow_direction(question):
+        return "flow"
+    return "specific"
 
 
 def is_follow_up(question: str) -> bool:
@@ -234,9 +244,15 @@ class Router:
             return []
         qv = self.embedder.embed_query(query or question)
         penalize = not ABOUT_DATA.search(question)
-        if (route or classify(question)) == "broad" and self.summaries.any():
+        route = route or classify(question)
+        if route == "broad" and self.summaries.any():
             return self.broad(qv, k, config=bool(INVENTORY.search(question)), penalize=penalize,
                               keys=inventory_keys(question))
+        if route == "flow" and self.graphs:
+            from cei.retrieve.flow import flow_hits
+            hits = flow_hits(self, question, qv, k, penalize)
+            if hits:
+                return hits
         return self.specific(qv, k, penalize=penalize)
 
     def broad(self, qv: np.ndarray, k: int, config: bool = False, penalize: bool = True,

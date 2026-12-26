@@ -253,8 +253,40 @@ def busiest(graph: CodeGraph) -> str | None:
     return max(funcs, key=lambda nid: reach(graph, nid)) if funcs else None
 
 
+SUFFIX = re.compile(r"(ings?|ed|ers?|es|s|ions?)$")
+
+
+def stem(word: str) -> str:
+    """Crude stem for matching words against names: scoring, scored,
+    scorer -> scor; strategies -> strat; succeeds -> succe."""
+    w = word.lower()
+    if len(w) > 5 and w.endswith(("ied", "ies")):     # queried, strategies -> query, strategy
+        w = w[:-3] + "y"
+    elif len(w) > 5:
+        w = SUFFIX.sub("", w)
+        if len(w) >= 4 and w[-1] == w[-2] and w[-1] not in "aeiouls":   # logged -> logg -> log
+            w = w[:-1]
+    return w[:5]
+
+
 def _stems(text: str) -> set[str]:
-    return {w.lower()[:5] for w in re.findall(r"[A-Za-z]{4,}", topic_of(text))}
+    return {stem(w) for w in re.findall(r"[A-Za-z]{4,}", topic_of(text))}
+
+
+def nodes_in_span(graph: CodeGraph, path: str, start: int, end: int) -> list[str]:
+    """Classes and functions a chunk covers: the innermost one at its first
+    line, that one's class, and those that start inside it."""
+    out = []
+    at = graph.node_at(path, start) or graph.node_at(path, end)
+    if at:
+        out.append(at["id"])
+        qual = at["id"].split("::", 1)[1]
+        if "." in qual and at["id"].rsplit(".", 1)[0] in graph.nodes:
+            out.append(at["id"].rsplit(".", 1)[0])
+    for n in graph.symbols_in(path):
+        if start <= n["start_line"] <= end and n["id"] not in out:
+            out.append(n["id"])
+    return out
 
 
 def retrieved_start(graph: CodeGraph, hits, request: str = "") -> tuple[str, str] | None:
@@ -271,12 +303,9 @@ def retrieved_start(graph: CodeGraph, hits, request: str = "") -> tuple[str, str
         m = hit.chunk["metadata"]
         if m.get("kind") == "summary" or m.get("start_line") is None:
             continue
-        node = graph.node_at(m["path"], m["start_line"]) or graph.node_at(m["path"], m.get("end_line") or 0)
-        if node is None:
+        options = nodes_in_span(graph, m["path"], m["start_line"], m.get("end_line") or m["start_line"])
+        if not options:
             continue
-        options = [node["id"]]
-        if node["kind"] == "class":                     # a class chunk: its methods are the flows
-            options += [n["id"] for n in graph.symbols_in(m["path"]) if n["id"].startswith(node["id"] + ".")]
         side = 0.5 if SIDE_FOLDERS.search(m["path"]) else 1.0     # experiments/, tests/, ...
         for nid in options:
             fallback = fallback or nid

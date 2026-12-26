@@ -24,7 +24,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-GRAPH_VERSION = 2
+GRAPH_VERSION = 3
 STDLIB = set(getattr(sys, "stdlib_module_names", ())) - {"test"}
 
 
@@ -245,19 +245,35 @@ def build_graph(documents: list[dict]) -> dict:
                         add_edge(cid, target, "inherits")
                         bases_of[cid].append(target)
 
-    resolver_ = _TypeResolver(nodes, bases_of, resolve_name, module_attr)
+    resolver_ = _TypeResolver(nodes, bases_of, resolve_name, module_attr, files)
+    functions: list[tuple[str, ast.AST, _FileInfo, str | None]] = []
     for path, info in files.items():           # return annotations, before anything uses them
         for node in info.tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                resolver_.returns[f"{path}::{node.name}"] = (node.returns, info)
+                fid = f"{path}::{node.name}"
+                resolver_.returns[fid] = (node.returns, info)
+                resolver_.defs[fid] = (node, False)
+                functions.append((fid, node, info, None))
             elif isinstance(node, ast.ClassDef):
+                cid = f"{path}::{node.name}"
                 for item in node.body:
                     if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        resolver_.returns[f"{path}::{node.name}.{item.name}"] = (item.returns, info)
+                        fid = f"{cid}.{item.name}"
+                        resolver_.returns[fid] = (item.returns, info)
+                        resolver_.defs[fid] = (item, True)
+                        functions.append((fid, item, info, cid))
 
-    # ---- pass 3: attribute types, then calls ------------------------------------
+    # ---- pass 3: types of attributes and parameters, then calls ------------------
+    # Two rounds, so that a type passed in as an argument and stored on self
+    # (self.lib = lib) reaches the methods that use self.lib.
+    for _ in range(2):
+        for cid, node, info in classes:
+            resolver_.learn_attributes(cid, node, info)
+        for fid, node, info, cid in functions:
+            _collect_arguments(fid, node, info, cid, resolver_)
     for cid, node, info in classes:
         resolver_.learn_attributes(cid, node, info)
+
     # what each `if __name__ == "__main__":` block (or __main__.py) starts
     for ep in entry_points:
         info = files[ep["path"]]
@@ -267,25 +283,17 @@ def build_graph(documents: list[dict]) -> dict:
                                                                             ast.ClassDef))]
         started = []
         for stmt in block:
-            for call in sorted((n for n in ast.walk(stmt) if isinstance(n, ast.Call)),
-                               key=lambda n: (n.lineno, n.col_offset)):
-                target = resolver_.callee(call.func, info, {}, None)
-                if resolver_.kind(target) == "function" and target not in started:
-                    started.append(target)
+            for call in _calls_in(stmt):
+                for target in resolver_.callee(call.func, info, {}, None):
+                    if resolver_.kind(target) == "function" and target not in started:
+                        started.append(target)
         if not started and f"{ep['path']}::main" in nodes:
             started = [f"{ep['path']}::main"]
         ep["calls"] = started
         if started:
             ep["node"] = started[0]
-    for path, info in files.items():
-        for node in info.tree.body:
-            if isinstance(node, ast.ClassDef):
-                cid = f"{path}::{node.name}"
-                for item in node.body:
-                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        _add_calls(f"{cid}.{item.name}", item, info, cid, resolver_, add_edge)
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                _add_calls(f"{path}::{node.name}", node, info, None, resolver_, add_edge)
+    for fid, node, info, cid in functions:
+        _add_calls(fid, node, info, cid, resolver_, add_edge)
 
     return {
         "version": GRAPH_VERSION,
@@ -313,25 +321,43 @@ def _symbol_node(nid: str, kind: str, path: str, qualname: str, node) -> dict:
 
 
 class _TypeResolver:
-    """Best-effort answers to "which class is this value?" and "which
-    function does this call reach?", from what the code states:
+    """Best-effort answers to "which classes can this value be?" and "which
+    functions can this call reach?", from what the code states:
 
     - x = SomeClass(...)              x is a SomeClass
-    - def f(x: SomeClass)             x is a SomeClass (Optional[...] and X | None too)
+    - def f(x: SomeClass)             x is a SomeClass (Optional[X], X | None,
+                                      Union[A, B] and aliases like AnyT = Union[A, B])
     - self.attr = SomeClass(...)      in any method: self.attr is a SomeClass
     - x = make() where make() -> SomeClass
+    - x = a if c else b, x = a or b   either
+    - f(lib=StrategyLibrary(...))     inside f, the parameter lib is a StrategyLibrary
+                                      (taken from what callers pass)
     - x.method() / self.attr.method() / SomeClass.method() / super().method(),
-      looked up through base classes
+      looked up through base classes; a value that can be one of several
+      classes calls the method of each
 
-    Anything else (dynamic dispatch, dicts of objects, decorators) is missed."""
+    Types are tuples of class ids (empty: unknown). Anything else (dicts of
+    objects, callbacks, decorators) is missed."""
 
-    def __init__(self, nodes, bases_of, resolve_name, module_attr):
+    def __init__(self, nodes, bases_of, resolve_name, module_attr, files):
         self.nodes = nodes
         self.bases_of = bases_of
         self.resolve_name = resolve_name
         self.module_attr = module_attr
-        self.attr_types: dict[str, dict[str, str]] = defaultdict(dict)
-        self.returns: dict[str, tuple] = {}   # function id -> (return annotation, file info)
+        self.attr_types: dict[str, dict[str, tuple]] = defaultdict(dict)
+        self.returns: dict[str, tuple] = {}     # function id -> (return annotation, file info)
+        self.defs: dict[str, tuple] = {}        # function id -> (ast node, is method)
+        self.param_types: dict[str, dict[str, tuple]] = defaultdict(dict)
+        # module-level type aliases: (path, name) -> (annotation expr, file info)
+        self.aliases: dict[tuple[str, str], tuple] = {}
+        for path, info in files.items():
+            for n in info.tree.body:
+                if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) \
+                        and _looks_like_type(n.value):
+                    self.aliases[(path, n.targets[0].id)] = (n.value, info)
+                elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and n.value is not None \
+                        and "TypeAlias" in ast.unparse(n.annotation):
+                    self.aliases[(path, n.target.id)] = (n.value, info)
 
     def kind(self, node_id):
         return self.nodes.get(node_id, {}).get("kind") if node_id else None
@@ -350,132 +376,210 @@ class _TypeResolver:
                 return found
         return None
 
-    def attr_type(self, cls_id: str, attr: str, seen: set | None = None) -> str | None:
+    def attr_type(self, cls_id: str, attr: str, seen: set | None = None) -> tuple:
         seen = seen or set()
         if cls_id in seen:
-            return None
+            return ()
         seen.add(cls_id)
-        if attr in self.attr_types.get(cls_id, {}):
+        if self.attr_types.get(cls_id, {}).get(attr):
             return self.attr_types[cls_id][attr]
         for base in self.bases_of.get(cls_id, []):
             found = self.attr_type(base, attr, seen)
             if found:
                 return found
-        return None
+        return ()
 
-    def annotation_class(self, info, ann) -> str | None:
-        if ann is None:
-            return None
+    def annotation_types(self, info, ann, depth: int = 0) -> tuple:
+        if ann is None or depth > 6:
+            return ()
         if isinstance(ann, ast.Constant) and isinstance(ann.value, str):   # "SomeClass"
             try:
                 ann = ast.parse(ann.value, mode="eval").body
             except SyntaxError:
-                return None
+                return ()
         if isinstance(ann, ast.BinOp) and isinstance(ann.op, ast.BitOr):    # X | None
-            return self.annotation_class(info, ann.left) or self.annotation_class(info, ann.right)
+            return _union(self.annotation_types(info, ann.left, depth + 1),
+                          self.annotation_types(info, ann.right, depth + 1))
         if isinstance(ann, ast.Subscript):
             name = ann.value.id if isinstance(ann.value, ast.Name) else getattr(ann.value, "attr", "")
-            if name == "Optional":
-                return self.annotation_class(info, ann.slice)
+            if name in ("Optional", "Union"):
+                items = ann.slice.elts if isinstance(ann.slice, ast.Tuple) else [ann.slice]
+                return _union(*(self.annotation_types(info, i, depth + 1) for i in items))
             ann = ann.value                                                    # Serializer[str]
         target = None
         if isinstance(ann, ast.Name):
+            alias = self._alias(info, ann.id)
+            if alias:
+                return self.annotation_types(alias[1], alias[0], depth + 1)
             target = self.resolve_name(info, ann.id)
         elif isinstance(ann, ast.Attribute):
             target = self.module_attr(info, ann)
-        return target if self.kind(target) == "class" else None
+        return (target,) if self.kind(target) == "class" else ()
 
-    def function_env(self, func, info, cls_id) -> dict[str, str]:
-        """Local names whose class is known, in a function."""
-        env: dict[str, str] = {}
+    def _alias(self, info, name: str):
+        if (info.path, name) in self.aliases:
+            return self.aliases[(info.path, name)]
+        imp = info.imported.get(name)
+        if imp and imp[0] == "symbol":
+            return self.aliases.get((imp[1], imp[2]))
+        return None
+
+    def function_env(self, func, info, cls_id, func_id: str | None = None) -> dict[str, tuple]:
+        """Local names whose classes are known, in a function."""
+        env: dict[str, tuple] = {}
         args = func.args
+        inferred = self.param_types.get(func_id, {}) if func_id else {}
         for a in args.posonlyargs + args.args + args.kwonlyargs:
-            t = self.annotation_class(info, a.annotation)
+            t = self.annotation_types(info, a.annotation) or inferred.get(a.arg, ())
             if t:
                 env[a.arg] = t
         assigns = sorted((n for n in ast.walk(func) if isinstance(n, (ast.Assign, ast.AnnAssign))),
                          key=lambda n: (n.lineno, n.col_offset))
         for n in assigns:
             targets = n.targets if isinstance(n, ast.Assign) else [n.target]
-            t = (self.annotation_class(info, n.annotation) if isinstance(n, ast.AnnAssign) else None) \
-                or (self.value_class(n.value, info, env, cls_id) if n.value is not None else None)
+            t = (self.annotation_types(info, n.annotation) if isinstance(n, ast.AnnAssign) else ()) \
+                or (self.value_types(n.value, info, env, cls_id) if n.value is not None else ())
             for target in targets:
                 if isinstance(target, ast.Name) and t:
-                    env[target.id] = t
+                    env[target.id] = _union(env.get(target.id, ()), t)
         return env
 
     def learn_attributes(self, cls_id: str, node: ast.ClassDef, info) -> None:
         """self.attr types from every method, and class-level annotations."""
         for item in node.body:
             if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
-                t = self.annotation_class(info, item.annotation)
+                t = self.annotation_types(info, item.annotation)
                 if t:
                     self.attr_types[cls_id][item.target.id] = t
         for item in node.body:
             if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            env = self.function_env(item, info, cls_id)
+            env = self.function_env(item, info, cls_id, f"{cls_id}.{item.name}")
             for n in ast.walk(item):
                 if isinstance(n, (ast.Assign, ast.AnnAssign)):
                     targets = n.targets if isinstance(n, ast.Assign) else [n.target]
-                    t = (self.annotation_class(info, n.annotation) if isinstance(n, ast.AnnAssign) else None) \
-                        or (self.value_class(n.value, info, env, cls_id) if n.value is not None else None)
+                    t = (self.annotation_types(info, n.annotation) if isinstance(n, ast.AnnAssign) else ()) \
+                        or (self.value_types(n.value, info, env, cls_id) if n.value is not None else ())
                     for target in targets:
                         if (t and isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name)
                                 and target.value.id == "self"):
-                            self.attr_types[cls_id].setdefault(target.attr, t)
+                            attrs = self.attr_types[cls_id]
+                            attrs[target.attr] = _union(attrs.get(target.attr, ()), t)
 
-    def value_class(self, expr, info, env, cls_id) -> str | None:
+    def value_types(self, expr, info, env, cls_id) -> tuple:
         if isinstance(expr, ast.Await):
-            return self.value_class(expr.value, info, env, cls_id)
+            return self.value_types(expr.value, info, env, cls_id)
+        if isinstance(expr, ast.IfExp):
+            return _union(self.value_types(expr.body, info, env, cls_id),
+                          self.value_types(expr.orelse, info, env, cls_id))
+        if isinstance(expr, ast.BoolOp):
+            return _union(*(self.value_types(v, info, env, cls_id) for v in expr.values))
         if isinstance(expr, ast.Name):
             if expr.id in ("self", "cls") and cls_id:
-                return cls_id
-            return env.get(expr.id)
+                return (cls_id,)
+            return env.get(expr.id, ())
         if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name) \
                 and expr.value.id == "self" and cls_id:
             return self.attr_type(cls_id, expr.attr)
         if isinstance(expr, ast.Call):
-            callee = self.callee(expr.func, info, env, cls_id)
-            if self.kind(callee) == "class":
-                return callee
-            if self.kind(callee) == "function":
-                ann = self.returns.get(callee)
-                if ann:
-                    return self.annotation_class(ann[1], ann[0])
-        return None
+            out: tuple = ()
+            for callee in self.callee(expr.func, info, env, cls_id):
+                if self.kind(callee) == "class":
+                    out = _union(out, (callee,))
+                elif self.kind(callee) == "function":
+                    ann = self.returns.get(callee)
+                    if ann:
+                        out = _union(out, self.annotation_types(ann[1], ann[0]))
+            return out
+        return ()
 
-    def callee(self, func, info, env, cls_id) -> str | None:
+    def callee(self, func, info, env, cls_id) -> tuple:
+        """The functions or classes a call can reach."""
         if isinstance(func, ast.Name):
-            return self.resolve_name(info, func.id)
+            target = self.resolve_name(info, func.id)
+            return (target,) if target else ()
         if not isinstance(func, ast.Attribute):
-            return None
+            return ()
         base, attr = func.value, func.attr
         if isinstance(base, ast.Call) and isinstance(base.func, ast.Name) and base.func.id == "super" and cls_id:
             for b in self.bases_of.get(cls_id, []):
                 found = self.find_method(b, attr)
                 if found:
-                    return found
-            return None
+                    return (found,)
+            return ()
         found = self.module_attr(info, func)
         if found:
-            return found
-        cls = self.value_class(base, info, env, cls_id)
-        if cls is None and isinstance(base, ast.Name):           # SomeClass.static_method()
+            return (found,)
+        classes = self.value_types(base, info, env, cls_id)
+        if not classes and isinstance(base, ast.Name):           # SomeClass.static_method()
             named = self.resolve_name(info, base.id)
-            cls = named if self.kind(named) == "class" else None
-        return self.find_method(cls, attr) if cls else None
+            classes = (named,) if self.kind(named) == "class" else ()
+        return tuple(m for m in (self.find_method(c, attr) for c in classes) if m)
+
+    def record_arguments(self, call: ast.Call, targets: tuple, info, env, cls_id) -> None:
+        """Remember the classes of the arguments a call passes, as types of
+        the called function's parameters."""
+        for target in targets:
+            bound = False
+            if self.kind(target) == "class":
+                target = self.find_method(target, "__init__")
+                bound = True
+            if not target or target not in self.defs:
+                continue
+            node, is_method = self.defs[target]
+            params = [a.arg for a in node.args.posonlyargs + node.args.args]
+            if is_method and (bound or isinstance(call.func, ast.Attribute)) and params[:1] in (["self"], ["cls"]):
+                params = params[1:]
+            given = list(zip(params, call.args)) + [(k.arg, k.value) for k in call.keywords if k.arg]
+            for name, value in given:
+                if isinstance(value, ast.Starred):
+                    continue
+                t = self.value_types(value, info, env, cls_id)
+                if t:
+                    known = self.param_types[target]
+                    known[name] = _union(known.get(name, ()), t)
+
+
+def _union(*types: tuple) -> tuple:
+    out: list[str] = []
+    for t in types:
+        for c in t:
+            if c not in out:
+                out.append(c)
+    return tuple(out)
+
+
+def _looks_like_type(expr) -> bool:
+    """`Union[A, B]`, `Optional[A]` or `A | B` on the right of a module-level assignment."""
+    if isinstance(expr, ast.Subscript):
+        name = expr.value.id if isinstance(expr.value, ast.Name) else getattr(expr.value, "attr", "")
+        return name in ("Union", "Optional")
+    return isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr) \
+        and all(isinstance(x, (ast.Name, ast.Attribute, ast.BinOp, ast.Constant)) for x in (expr.left, expr.right))
+
+
+def _calls_in(func_node) -> list[ast.Call]:
+    return sorted((n for n in ast.walk(func_node) if isinstance(n, ast.Call)),
+                  key=lambda n: (n.lineno, n.col_offset))
+
+
+def _collect_arguments(func_id, func_node, info, cls_id, resolver: _TypeResolver) -> None:
+    env = resolver.function_env(func_node, info, cls_id, func_id)
+    for call in _calls_in(func_node):
+        targets = resolver.callee(call.func, info, env, cls_id)
+        if targets:
+            resolver.record_arguments(call, targets, info, env, cls_id)
 
 
 def _add_calls(func_id, func_node, info, cls_id, resolver: _TypeResolver, add_edge) -> None:
-    """calls edges from one function, in the order the calls appear, each with its line."""
-    env = resolver.function_env(func_node, info, cls_id)
-    calls = sorted((n for n in ast.walk(func_node) if isinstance(n, ast.Call)),
-                   key=lambda n: (n.lineno, n.col_offset))
-    for node in calls:
-        target = resolver.callee(node.func, info, env, cls_id)
-        if target and resolver.kind(target) in ("function", "class"):
-            add_edge(func_id, target, "calls", approximate=True, line=node.lineno)
+    """calls edges from one function, in the order the calls appear, each with
+    its line. A call on a value that can be one of several classes gets an
+    edge to the method of each."""
+    env = resolver.function_env(func_node, info, cls_id, func_id)
+    for node in _calls_in(func_node):
+        for target in resolver.callee(node.func, info, env, cls_id):
+            if resolver.kind(target) in ("function", "class"):
+                add_edge(func_id, target, "calls", approximate=True, line=node.lineno)
 
 
 def _main_guard(tree: ast.Module) -> ast.If | None:

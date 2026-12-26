@@ -114,8 +114,13 @@ At the end of `cei-ingest`, each repo is analysed without any LLM:
   call; entry points (`if __name__ == "__main__"` and `[project.scripts]`)
   and the function each one starts. Calls are resolved through simple type
   tracking: `x = Foo()`, `self.foo = Foo()` in any method, `def f(x: Foo)`,
-  `x = make()` where `make() -> Foo`, `super()`, and inherited methods. Calls
-  through dicts, callbacks or objects chosen at run time are not seen.
+  `x = make()` where `make() -> Foo`, `super()`, and inherited methods. A
+  value that can be one of several types (`Optional[A]`, `Union[A, B]`,
+  `A | B`, a module-level alias such as `AnyTarget = Union[...]`,
+  `A() if fast else B()`) gets a call edge to each type's method. Parameters
+  without an annotation take the types of the arguments they are called
+  with. Calls through dicts, queues, callbacks or objects chosen at run time
+  are not seen.
 - **Summary cards** (`summaries.jsonl`): one per file (purpose from its
   docstring or first heading, what it defines, what it uses, what uses it),
   one per folder (its files and what they are for, which folders it depends
@@ -197,6 +202,29 @@ with it. Large JSON/JSONL/CSV files (results, datasets) are ranked lower
 unless the question is about results or data, and text that appears in
 several files (copies) is only used once.
 
+### Questions about how parts connect (flow route)
+
+Some questions need several pieces of code that are far apart and do not
+share words with the question: "how does scoring work end to end?", "what
+happens when an attack succeeds?", "which parts use the strategy library,
+and why?". Search finds one piece; the code graph says where the others are.
+These questions take the flow route:
+
+- **forward** ("end to end", "step by step", "how does X work"): search for
+  the topic, move up to the function in that file that drives it, then
+  follow its calls in order (3 levels deep).
+- **after** ("what happens when / after ..."): start where the event is
+  handled and follow what it calls.
+- **callers** ("which parts use X", "who calls X", "where is X queried"):
+  every place that calls or creates X (for a class, its subclasses count
+  too), with the line, and who calls those.
+
+The model gets an outline of the flow first (each step with its file, lines,
+call line and docstring), then the code of the call sites and of the
+functions on the flow, in flow order, at most 2 chunks per function, then
+the best plain matches as a safety net. If the graph gives no flow, the
+question is answered the specific way.
+
 ## Measure retrieval
 
 `cei-eval` checks, without an LLM, whether the files that answer a question
@@ -208,12 +236,30 @@ cei-eval eval/itsdangerous.jsonl --details    # what was found for each question
 ```
 
 It compares plain search over code (how CEI worked before summaries), plain
-search over everything, and routed search. With `gte-modernbert`, top 6:
+search over everything, routed search without the flow route (`noflow`) and
+routed search. With `gte-modernbert`, top 6, broad and specific questions:
 
 | Question set | Plain search over code | Routed |
 |---|---|---|
 | `itsdangerous.jsonl` (18) | 78% found, MRR 0.69 | 94% found, MRR 0.90 |
 | `autodan-lll.jsonl` (19, whole repo, including 3 MB of result JSON) | 68% found, MRR 0.62 | 100% found, MRR 0.89 |
+
+Flow questions also list in `need` every piece of code an answer needs
+(`path::Class.method`, `path#L10-20`, or a list of alternatives). **cover**
+is the share of those pieces whose code is in what fits in the model's
+context (8192 tokens); **full** is the share of questions with all of them.
+
+| Flow questions | code | routed, no flow | routed with flow |
+|---|---|---|---|
+| tuned on while building it (6, AutoDAN) | 13% cover, 0% full | 34%, 0% | 96%, 83% |
+| written before running, first run (13, both repos) | 36%, 15% | 48%, 23% | 59%, 23% |
+| the same 13 after general fixes | 36%, 15% | 48%, 23% | 65%, 31% |
+| written after it was finished, run once (7, both repos) | 64%, 29% | 79%, 43% | 73%, 43% |
+
+So it helps a lot where the flow is found, and somewhat on unseen
+questions; on the last set it lost on one question (anchored on a helper,
+`base64_decode`, instead of where the payload is loaded). Both routes send
+about the same amount of text (16–18k characters).
 
 The gain is on broad questions; specific ones are unchanged, since their
 top results are the same code search (with data files ranked lower). Part of the broad gain is by design:
@@ -326,6 +372,6 @@ pytest
 ## Roadmap
 
 1. **Basic RAG:** ~~embed chunks~~, ~~answer with a local LLM~~, ~~chat memory~~, ~~evaluation set~~ (done); next: keyword search and reranking.
-2. **Repo understanding:** ~~code graph~~, ~~file/folder/repo summaries~~, ~~routing~~ (done); ~~codemaps~~ (done); next: a generated wiki.
+2. **Repo understanding:** ~~code graph~~, ~~file/folder/repo summaries~~, ~~routing~~, ~~codemaps~~, ~~flow-guided retrieval~~ (done); next: better flow starts (where search picks the wrong function).
 3. **Git history:** commits, diffs, authors and dates per file and function (the temporal part).
 4. **Agents:** an LLM that picks between vector search, graph queries and history lookups.

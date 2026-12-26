@@ -26,6 +26,8 @@ sources came closest. Do not guess or use outside knowledge about this code.
 
 def source_label(hit: Hit) -> str:
     m = hit.chunk["metadata"]
+    if m.get("kind") == "flow":
+        return f"{m['repo']} code flow ({m.get('direction', '')}) from {m['symbol']} in {m['path']}"
     if m.get("kind") == "summary":
         what = "repository summary" if m.get("level") == "repo" else f"{m['path']} ({m['level']} summary)"
         return f"{m['repo']} {what}"

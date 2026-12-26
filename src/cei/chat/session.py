@@ -116,6 +116,10 @@ class ChatSession:
         # previous question attached, and keep the best of both.
         follow = retrieve(question, self.embedder, self.index, self.k, routed=self.routed,
                           route=route, query=both)
+        # a code flow is ordered along the calls: merging would scatter it
+        for found in (hits, follow):
+            if found and found[0].chunk["metadata"].get("kind") == "flow":
+                return found
         best: dict[str, Hit] = {}
         for hit in hits + follow:
             cid = hit.chunk["id"]
